@@ -53,10 +53,11 @@ export default function Cart() {
   const totalQuantity = items.reduce((total, item) => total + item.quantity, 0);
   const subtotalMinor = lines.reduce((total, item) => total + item.unitMinor * item.quantity, 0);
   const hasInvalidStock = lines.some((line) =>
-    !line.product || line.quantity > line.product.availableStock,
+    !line.product ||
+    line.product.availableStock != null && line.quantity > line.product.availableStock,
   );
   const changeQuantity = (line, value) => {
-    if (line.product && value > line.product.availableStock) {
+    if (line.product && line.product.availableStock != null && value > line.product.availableStock) {
       setError(`Only ${line.product.availableStock} units of ${line.product.name} are available.`);
       return;
     }
@@ -92,13 +93,13 @@ export default function Cart() {
                         <p className="text-xs font-semibold uppercase text-emerald-800">{line.product?.category || "Unavailable"}</p>
                         <h2 className="font-bold text-slate-900">{line.product?.name || "Product unavailable"}</h2>
                         <p className="mt-1 text-sm text-slate-500">{money(line.unitMinor)} each</p>
-                        {line.product && <p className="mt-1 text-xs text-slate-500">{line.product.availableStock} currently available</p>}
+                        {line.product && <p className="mt-1 text-xs text-slate-500">{line.product.availableStock == null ? "Unlimited stock" : `${line.product.availableStock} currently available`}</p>}
                       </div>
                       <div className="flex items-center justify-between gap-4 sm:flex-col sm:items-end">
                         <div className="flex items-center rounded-lg border border-slate-200">
                           <button type="button" onClick={() => changeQuantity(line, line.quantity - 1)} className="p-2" aria-label="Decrease quantity"><Minus className="h-4 w-4" /></button>
                           <span className="min-w-8 text-center text-sm font-bold">{line.quantity}</span>
-                          <button type="button" disabled={!line.product || line.quantity >= line.product.availableStock} onClick={() => changeQuantity(line, line.quantity + 1)} className="p-2 disabled:opacity-40" aria-label="Increase quantity"><Plus className="h-4 w-4" /></button>
+                          <button type="button" disabled={!line.product || line.product.availableStock != null && line.quantity >= line.product.availableStock} onClick={() => changeQuantity(line, line.quantity + 1)} className="p-2 disabled:opacity-40" aria-label="Increase quantity"><Plus className="h-4 w-4" /></button>
                         </div>
                         <div className="flex items-center gap-3">
                           <strong className="text-emerald-900">{money(line.unitMinor * line.quantity)}</strong>

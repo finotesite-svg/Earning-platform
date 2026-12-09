@@ -49,7 +49,7 @@ export default function Products() {
   }, [category, search]);
 
   const addAndCheckout = (product) => {
-    if (product.availableStock < 1) return;
+    if (product.availableStock != null && product.availableStock < 1) return;
     addItem(product._id, 1);
     navigate("/checkout");
   };
@@ -115,9 +115,11 @@ export default function Products() {
                     <div className="relative h-52 bg-emerald-50">
                       <img src={product.image} alt={product.name} className="h-full w-full object-cover" loading="lazy" />
                       <span className={`absolute left-3 top-3 rounded-full px-3 py-1 text-xs font-bold ${
-                        product.availableStock > 0 ? "bg-emerald-100 text-emerald-800" : "bg-slate-100 text-slate-600"
+                        product.availableStock == null || product.availableStock > 0 ? "bg-emerald-100 text-emerald-800" : "bg-slate-100 text-slate-600"
                       }`}>
-                        {product.availableStock > 0 ? "In stock" : "Out of stock"}
+                        {product.availableStock == null
+                          ? "Unlimited stock"
+                          : product.availableStock > 0 ? "In stock" : "Out of stock"}
                       </span>
                     </div>
                     <div className="p-4">
@@ -127,7 +129,9 @@ export default function Products() {
                       <div className="mt-3 flex items-center justify-between gap-3">
                         <span className="text-lg font-extrabold text-emerald-800">{money(product.price)}</span>
                         <span className="text-xs text-slate-500">
-                          {product.availableStock > 0 ? `${product.availableStock} available` : "Unavailable"}
+                          {product.availableStock == null
+                            ? "Unlimited"
+                            : product.availableStock > 0 ? `${product.availableStock} available` : "Unavailable"}
                         </span>
                       </div>
                     </div>
@@ -136,7 +140,7 @@ export default function Products() {
                     <Link to={`/products/${product._id}`} className="inline-flex items-center justify-center gap-1 rounded-lg border border-emerald-800/20 px-3 py-2.5 text-sm font-semibold text-emerald-900 hover:bg-emerald-50">
                       Details <ArrowRight className="h-4 w-4" />
                     </Link>
-                    <button type="button" disabled={product.availableStock < 1} onClick={() => addAndCheckout(product)}
+                    <button type="button" disabled={product.availableStock != null && product.availableStock < 1} onClick={() => addAndCheckout(product)}
                       className="rounded-lg bg-emerald-800 px-3 py-2.5 text-sm font-bold text-white hover:bg-emerald-900 disabled:cursor-not-allowed disabled:bg-slate-300">
                       Order now
                     </button>

@@ -76,7 +76,7 @@ export default function ProductDetail() {
   const priceMinor = product ? Math.round(Number(product.price) * 100) : 0;
   const subtotalMinor = priceMinor * quantity;
   const addToCart = (checkout) => {
-    if (!product || quantity > product.availableStock) {
+    if (!product || product.availableStock != null && quantity > product.availableStock) {
       setError("Requested quantity is no longer available.");
       return;
     }
@@ -92,6 +92,7 @@ export default function ProductDetail() {
     return <><Navbar /><main className="min-h-screen bg-[#f2f8f4] p-8"><p role="alert" className="mx-auto max-w-xl rounded-xl bg-rose-50 p-4 text-rose-800">{error}</p></main></>;
   }
   if (!product) return null;
+  const stockAvailable = product.availableStock == null || product.availableStock > 0;
 
   return (
     <>
@@ -124,8 +125,10 @@ export default function ProductDetail() {
               <h1 className="mt-2 text-3xl font-extrabold text-slate-900">{product.name}</h1>
               <p className="mt-4 whitespace-pre-line text-sm leading-6 text-slate-600">{product.description}</p>
               <p className="mt-5 text-3xl font-extrabold text-emerald-800">{money(priceMinor)}</p>
-              <p className={`mt-2 text-sm font-semibold ${product.availableStock > 0 ? "text-emerald-700" : "text-rose-700"}`}>
-                {product.availableStock > 0 ? `${product.availableStock} available` : "Currently out of stock"}
+              <p className={`mt-2 text-sm font-semibold ${stockAvailable ? "text-emerald-700" : "text-rose-700"}`}>
+                {product.availableStock == null
+                  ? "Unlimited stock"
+                  : stockAvailable ? `${product.availableStock} available` : "Currently out of stock"}
               </p>
               {product.specifications?.length > 0 && (
                 <div className="mt-6">
@@ -148,17 +151,17 @@ export default function ProductDetail() {
                   <div className="flex items-center rounded-xl border border-slate-200">
                     <button type="button" onClick={() => setQuantity((current) => Math.max(1, current - 1))} className="p-3" aria-label="Decrease quantity"><Minus className="h-4 w-4" /></button>
                     <span className="min-w-10 text-center font-bold">{quantity}</span>
-                    <button type="button" onClick={() => setQuantity((current) => Math.min(product.availableStock, current + 1))} disabled={quantity >= product.availableStock} className="p-3 disabled:opacity-40" aria-label="Increase quantity"><Plus className="h-4 w-4" /></button>
+                    <button type="button" onClick={() => setQuantity((current) => product.availableStock == null ? current + 1 : Math.min(product.availableStock, current + 1))} disabled={product.availableStock != null && quantity >= product.availableStock} className="p-3 disabled:opacity-40" aria-label="Increase quantity"><Plus className="h-4 w-4" /></button>
                   </div>
                 </div>
                 <p className="mt-3 flex justify-between text-sm text-slate-600"><span>Subtotal</span><strong className="text-slate-900">{money(subtotalMinor)}</strong></p>
                 <p className="mt-1 flex justify-between text-xs text-slate-500"><span>Additional fees</span><span>None configured</span></p>
                 {error && <p role="alert" className="mt-3 text-sm text-rose-700">{error}</p>}
                 <div className="mt-4 grid gap-2 sm:grid-cols-2">
-                  <button type="button" onClick={() => addToCart(false)} disabled={product.availableStock < 1} className="inline-flex items-center justify-center gap-2 rounded-xl border border-emerald-800 px-4 py-3 font-bold text-emerald-900 disabled:opacity-40">
+                  <button type="button" onClick={() => addToCart(false)} disabled={!stockAvailable} className="inline-flex items-center justify-center gap-2 rounded-xl border border-emerald-800 px-4 py-3 font-bold text-emerald-900 disabled:opacity-40">
                     <ShoppingCart className="h-5 w-5" /> Add to Cart
                   </button>
-                  <button type="button" onClick={() => addToCart(true)} disabled={product.availableStock < 1} className="rounded-xl bg-emerald-800 px-4 py-3 font-bold text-white disabled:opacity-40">
+                  <button type="button" onClick={() => addToCart(true)} disabled={!stockAvailable} className="rounded-xl bg-emerald-800 px-4 py-3 font-bold text-white disabled:opacity-40">
                     Buy Now
                   </button>
                 </div>

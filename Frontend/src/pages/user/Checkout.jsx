@@ -55,7 +55,7 @@ export default function Checkout() {
   const subtotalMinor = lines.reduce((sum, item) => sum + item.lineMinor, 0);
   const walletCoversOrder = walletBalance >= subtotalMinor / 100;
   const stockInvalid = lines.some((product) =>
-    product.quantity > product.availableStock,
+    product.availableStock != null && product.quantity > product.availableStock,
   );
   const canSubmit = !loading &&
     !submitting &&

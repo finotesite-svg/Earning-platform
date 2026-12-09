@@ -10,7 +10,6 @@ const emptyForm = {
   description: "",
   images: [],
   price: "",
-  stock: "0",
   sku: "",
   deliveryInfo: "",
   terms: "",
@@ -64,7 +63,6 @@ export default function ManageStoreProducts() {
       description: product.description || "",
       images: product.images || [],
       price: String(product.price ?? ""),
-      stock: String(product.stock ?? 0),
       sku: product.sku || "",
       deliveryInfo: product.deliveryInfo || "",
       terms: product.terms || "",
@@ -115,7 +113,6 @@ export default function ManageStoreProducts() {
       description: form.description.trim(),
       images: form.images,
       price: form.price,
-      stock: Number(form.stock),
       sku: form.sku.trim(),
       deliveryInfo: form.deliveryInfo.trim(),
       terms: form.terms.trim(),
@@ -182,7 +179,7 @@ export default function ManageStoreProducts() {
         <header>
           <p className="text-xs font-bold uppercase tracking-widest text-emerald-800">Admin / Marketplace</p>
           <h1 className="mt-2 flex items-center gap-2 text-3xl font-extrabold"><Package className="h-7 w-7" /> Store Products</h1>
-          <p className="mt-2 max-w-3xl text-sm text-slate-600">Manage physical products separately from investment cycles. Stock and prices are checked again by the server when a customer creates an order.</p>
+          <p className="mt-2 max-w-3xl text-sm text-slate-600">Manage physical products separately from investment cycles. New products have unlimited stock; existing stock limits remain in effect. Prices and stock are checked again by the server when a customer creates an order.</p>
         </header>
         {(error || notice) && <p role={error ? "alert" : "status"} className={`rounded-xl p-4 text-sm ${error ? "bg-rose-50 text-rose-800" : "bg-emerald-50 text-emerald-900"}`}>{error || notice}</p>}
         <div className="grid gap-6 xl:grid-cols-[minmax(320px,0.9fr)_1.1fr]">
@@ -200,9 +197,6 @@ export default function ManageStoreProducts() {
               </label>
               <label className="block text-sm font-medium">Price (ETB)
                 <input type="number" required min="0.01" step="0.01" value={form.price} onChange={(event) => setField("price", event.target.value)} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2" />
-              </label>
-              <label className="block text-sm font-medium">Stock quantity
-                <input type="number" required min="0" step="1" value={form.stock} onChange={(event) => setField("stock", event.target.value)} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2" />
               </label>
             </div>
             <label className="block text-sm font-medium">Description
@@ -256,7 +250,7 @@ export default function ManageStoreProducts() {
                 <img src={product.image} alt="" className="h-20 w-24 rounded-lg bg-emerald-50 object-cover" />
                 <div className="min-w-0 flex-1">
                   <h3 className="font-bold">{product.name}</h3>
-                  <p className="text-xs text-slate-500">{product.category} · SKU {product.sku} · {money(product.price)} · {product.availableStock} available</p>
+                  <p className="text-xs text-slate-500">{product.category} · SKU {product.sku} · {money(product.price)} · {product.availableStock == null ? "Unlimited stock" : `${product.availableStock} available`}</p>
                   <p className={`mt-1 text-xs font-bold ${product.status === "Published" ? "text-emerald-700" : "text-amber-700"}`}>{product.status}</p>
                 </div>
                 <div className="flex shrink-0 gap-2">

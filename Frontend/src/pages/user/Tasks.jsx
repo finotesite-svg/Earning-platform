@@ -386,7 +386,7 @@ export default function Tasks() {
                   (item) => String(item.taskId?._id || item.taskId) === taskId,
                 );
                 const status = submission?.status;
-                const reviewHistory = Array.isArray(submission?.reviewHistory)
+                const reviewHistory = submission && Array.isArray(submission.reviewHistory)
                   ? submission.reviewHistory
                   : [];
                 const taskForUser = status === "In Progress"

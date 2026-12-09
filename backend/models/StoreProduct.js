@@ -24,7 +24,12 @@ const storeProductSchema = new mongoose.Schema(
     mainImageIndex: { type: Number, default: 0, min: 0, max: 4 },
     priceMinor: { type: Number, required: true, min: 1, validate: Number.isSafeInteger },
     specifications: { type: [specificationSchema], default: [] },
-    stock: { type: Number, required: true, min: 0, validate: Number.isSafeInteger },
+    stock: {
+      type: Number,
+      default: null,
+      min: 0,
+      validate: (stock) => stock == null || Number.isSafeInteger(stock),
+    },
     reservedStock: { type: Number, default: 0, min: 0, validate: Number.isSafeInteger },
     sku: { type: String, required: true, trim: true, uppercase: true, maxlength: 40 },
     deliveryInfo: { type: String, trim: true, default: "", maxlength: 1000 },

@@ -18,7 +18,6 @@ const emptyForm = {
   cycleDays: "",
   minimumRechargeBalance: "0",
   category: "general",
-  stock: "",
   businessActivity: "",
   businessEvidenceUrl: "",
   termsUrl: "",
@@ -100,7 +99,6 @@ export default function ManageInvestmentProducts() {
       cycleDays: String(product.cycleDays ?? ""),
       minimumRechargeBalance: String(product.minimumRechargeBalance ?? 0),
       category: product.category || "general",
-      stock: product.stock == null ? "" : String(product.stock),
       businessActivity: product.businessActivity || "",
       businessEvidenceUrl: product.businessEvidenceUrl || "",
       termsUrl: product.termsUrl || "",
@@ -152,7 +150,6 @@ export default function ManageInvestmentProducts() {
       dailyReturn: Number(form.dailyReturn),
       cycleDays: Number(form.cycleDays),
       minimumRechargeBalance: Number(form.minimumRechargeBalance || 0),
-      stock: form.stock === "" ? null : Number(form.stock),
       isActive: form.isActive,
     };
     try {
@@ -206,6 +203,9 @@ export default function ManageInvestmentProducts() {
           <h1 className="mt-2 flex items-center gap-2 text-3xl font-bold">
             <Package className="h-7 w-7" />             Investment cycle management
           </h1>
+          <p className="mt-2 text-sm text-slate-600">
+            New cycles have unlimited stock; existing cycle limits remain in effect.
+          </p>
           <div className="mt-4 flex gap-3 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">
             <AlertTriangle className="h-5 w-5 shrink-0" />
             <p>
@@ -277,7 +277,6 @@ export default function ManageInvestmentProducts() {
                 ["dailyReturn", "Configured daily credit (ETB)", "0.01", "0.01"],
                 ["cycleDays", "Cycle duration (days)", "1", "1"],
                 ["minimumRechargeBalance", "Minimum verified deposits (ETB)", "0", "0.01"],
-                ["stock", "Stock (blank = unlimited)", "0", "1"],
               ].map(([field, label, min, step]) => (
                 <label key={field} className="block text-sm font-medium">
                   {label}

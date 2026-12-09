@@ -21,14 +21,10 @@ export default function ManageTasks() {
 
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
-  const [instructions, setInstructions] = useState("");
   const [reward, setReward] = useState("");
-  const [link, setLink] = useState("");
   const [imageUrl, setImageUrl] = useState("");
   const [category, setCategory] = useState("general");
   const [difficulty, setDifficulty] = useState("Medium");
-  const [checklist, setChecklist] = useState("");
-  const [capacity, setCapacity] = useState("");
   const [startsAt, setStartsAt] = useState("");
   const [deadline, setDeadline] = useState("");
   const [editingId, setEditingId] = useState(null);
@@ -54,8 +50,8 @@ export default function ManageTasks() {
   const handleAddTask = async (e) => {
     e.preventDefault();
     setError("");
-    if (!title.trim() || !description.trim() || !instructions.trim() || !reward) {
-      setError("Title, description, instructions, and reward are required.");
+    if (!title.trim() || !description.trim() || !reward) {
+      setError("Title, description, and reward are required.");
       return;
     }
 
@@ -64,15 +60,11 @@ export default function ManageTasks() {
       const taskData = {
         title,
         description,
-        instructions,
         reward: Number(reward),
         startsAt: startsAt ? new Date(startsAt).toISOString() : null,
-        link,
         imageUrl,
         category,
         difficulty,
-        checklist: checklist.split("\n").map((item) => item.trim()).filter(Boolean),
-        capacity: capacity ? Number(capacity) : null,
         deadline: deadline ? new Date(deadline).toISOString() : null,
       };
       const response = editingId
@@ -94,14 +86,10 @@ export default function ManageTasks() {
     setEditingId(null);
     setTitle("");
     setDescription("");
-    setInstructions("");
     setReward("");
-    setLink("");
     setImageUrl("");
     setCategory("general");
     setDifficulty("Medium");
-    setChecklist("");
-    setCapacity("");
     setStartsAt("");
     setDeadline("");
   };
@@ -110,14 +98,10 @@ export default function ManageTasks() {
     setEditingId(task._id || task.id);
     setTitle(task.title || "");
     setDescription(task.description || "");
-    setInstructions(task.instructions || "");
     setReward(String(task.reward || ""));
-    setLink(task.link || "");
     setImageUrl(task.imageUrl || "");
     setCategory(task.category || "general");
     setDifficulty(task.difficulty || "Medium");
-    setChecklist((task.checklist || []).join("\n"));
-    setCapacity(task.capacity == null ? "" : String(task.capacity));
     setStartsAt(task.startsAt
       ? new Date(new Date(task.startsAt).getTime() - new Date(task.startsAt).getTimezoneOffset() * 60000).toISOString().slice(0, 16)
       : "");
@@ -181,7 +165,7 @@ export default function ManageTasks() {
               Manage tasks
             </h1>
             <p className="mt-1 max-w-2xl text-sm text-slate-500">
-              Create and maintain tasks, set rewards and capacity, and manage availability.
+              Create and maintain tasks, set rewards, and manage availability.
             </p>
           </div>
           <div className="flex flex-wrap gap-2 text-xs font-semibold">
@@ -278,31 +262,7 @@ export default function ManageTasks() {
                 />
               </label>
 
-              <label className="block text-sm font-medium text-slate-700">
-                Completion instructions
-                <textarea
-                  required
-                  value={instructions}
-                  onChange={(event) => setInstructions(event.target.value)}
-                  rows={3}
-                  placeholder="Explain the steps users need to complete."
-                  className="mt-1.5 w-full resize-y rounded-xl border border-slate-200 bg-white px-3.5 py-3 text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-emerald-700 focus:ring-2 focus:ring-emerald-100"
-                />
-              </label>
-
               <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                <label className="block text-sm font-medium text-slate-700">
-                  Capacity <span className="font-normal text-slate-500">(blank = unlimited)</span>
-                  <input
-                    type="number"
-                    min="1"
-                    step="1"
-                    value={capacity}
-                    onChange={(event) => setCapacity(event.target.value)}
-                    placeholder="Unlimited"
-                    className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3.5 py-3 text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-emerald-700 focus:ring-2 focus:ring-emerald-100"
-                  />
-                </label>
                 <label className="block text-sm font-medium text-slate-700">
                   Starts at <span className="font-normal text-slate-500">(optional)</span>
                   <input
@@ -322,28 +282,6 @@ export default function ManageTasks() {
                   />
                 </label>
               </div>
-
-              <label className="block text-sm font-medium text-slate-700">
-                Checklist <span className="font-normal text-slate-500">(one item per line)</span>
-                <textarea
-                  value={checklist}
-                  onChange={(event) => setChecklist(event.target.value)}
-                  rows={3}
-                  placeholder={"Read the instructions\nComplete the required action"}
-                  className="mt-1.5 w-full resize-y rounded-xl border border-slate-200 bg-white px-3.5 py-3 text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-emerald-700 focus:ring-2 focus:ring-emerald-100"
-                />
-              </label>
-
-              <label className="block text-sm font-medium text-slate-700">
-                Target link <span className="font-normal text-slate-500">(optional)</span>
-                <input
-                  type="url"
-                  value={link}
-                  onChange={(event) => setLink(event.target.value)}
-                  placeholder="https://..."
-                  className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3.5 py-3 text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-emerald-700 focus:ring-2 focus:ring-emerald-100"
-                />
-              </label>
 
               <label className="block text-sm font-medium text-slate-700">
                 Task image <span className="font-normal text-slate-500">(optional, max 2 MB)</span>
