@@ -1,7 +1,8 @@
 const mongoose = require('mongoose');
 
 const auditLogSchema = new mongoose.Schema({
-  adminId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+  adminId: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+  actorId: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
   action: { type: String, required: true },
   targetType: { type: String },
   targetId: { type: mongoose.Schema.Types.ObjectId },

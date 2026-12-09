@@ -8,6 +8,8 @@ import {
   CheckCircle2,
   Loader2,
   Clock,
+  ExternalLink,
+  RefreshCw,
 } from "lucide-react";
 
 export default function Support() {
@@ -19,15 +21,20 @@ export default function Support() {
   const [error, setError] = useState("");
   const [notifications, setNotifications] = useState([]);
   const [tickets, setTickets] = useState([]);
+  const [telegramStatus, setTelegramStatus] = useState(null);
+  const [telegramLink, setTelegramLink] = useState("");
+  const [telegramLoading, setTelegramLoading] = useState(false);
 
   useEffect(() => {
     Promise.all([
       API.get("/support/notifications"),
       API.get("/support/tickets"),
+      API.get("/support/telegram/status"),
     ])
-      .then(([notificationResponse, ticketResponse]) => {
+      .then(([notificationResponse, ticketResponse, telegramResponse]) => {
         setNotifications(notificationResponse.data);
         setTickets(ticketResponse.data);
+        setTelegramStatus(telegramResponse.data);
       })
       .catch((err) =>
         setError(
@@ -35,6 +42,38 @@ export default function Support() {
         ),
       );
   }, []);
+
+  const createTelegramLink = async () => {
+    setTelegramLoading(true);
+    setError("");
+    setSuccess("");
+    try {
+      const { data } = await API.post("/support/telegram/link");
+      setTelegramLink(data.linkUrl);
+      setSuccess("Secure Telegram link created. Open the bot link before it expires.");
+    } catch (requestError) {
+      setError(requestError.response?.data?.message || "Unable to create the Telegram link.");
+    } finally {
+      setTelegramLoading(false);
+    }
+  };
+
+  const refreshTelegramStatus = async () => {
+    setTelegramLoading(true);
+    setError("");
+    try {
+      const { data } = await API.get("/support/telegram/status");
+      setTelegramStatus(data);
+      if (data.telegram.connected) {
+        setTelegramLink("");
+        setSuccess("Telegram account verified and connected.");
+      }
+    } catch (requestError) {
+      setError(requestError.response?.data?.message || "Unable to refresh Telegram status.");
+    } finally {
+      setTelegramLoading(false);
+    }
+  };
 
   const handleMarkAsRead = async (item) => {
     if (item.isRead) return;
@@ -151,6 +190,50 @@ export default function Support() {
           </div>
         ) : (
           <div className="space-y-8">
+            <section className="space-y-4 rounded-2xl border border-slate-700/50 bg-[#1C2541] p-6 shadow-xl md:p-8">
+              <div>
+                <h2 className="text-xl font-bold text-white">Verified Telegram support</h2>
+                <p className="mt-1 text-sm text-slate-400">
+                  Connect through the official SILK ROAD bot to verify your Telegram account and view your assigned support agent.
+                </p>
+              </div>
+              {telegramStatus?.telegram?.connected ? (
+                <p className="rounded-xl bg-emerald-500/10 p-4 text-sm text-emerald-200">
+                  Connected{telegramStatus.telegram.username ? ` as @${telegramStatus.telegram.username}` : ""} · verified {new Date(telegramStatus.telegram.connectedAt).toLocaleString()}
+                </p>
+              ) : (
+                <div className="flex flex-wrap gap-3">
+                  <button type="button" onClick={createTelegramLink} disabled={telegramLoading || !telegramStatus?.configured} className="rounded-xl bg-[#00A86B] px-4 py-2.5 text-sm font-bold text-white disabled:opacity-50">
+                    {telegramLoading ? "Please wait…" : "Connect Telegram"}
+                  </button>
+                  <button type="button" onClick={refreshTelegramStatus} disabled={telegramLoading} className="inline-flex items-center gap-2 rounded-xl border border-slate-600 px-4 py-2.5 text-sm font-semibold text-slate-200 disabled:opacity-50">
+                    <RefreshCw className="h-4 w-4" /> Check connection
+                  </button>
+                </div>
+              )}
+              {telegramLink && (
+                <a href={telegramLink} target="_blank" rel="noreferrer" className="inline-flex items-center gap-2 rounded-lg bg-sky-500/10 px-4 py-3 text-sm font-bold text-sky-200 underline">
+                  Open official Telegram bot <ExternalLink className="h-4 w-4" />
+                </a>
+              )}
+              {telegramStatus && !telegramStatus.configured && (
+                <p className="text-sm text-amber-300">Telegram linking is not configured yet. Ask an administrator to configure the bot username, token, and webhook secret.</p>
+              )}
+              {telegramStatus?.agent ? (
+                <div className="rounded-xl bg-[#0B132B] p-4 text-sm">
+                  <p className="font-bold text-white">Assigned support agent: {telegramStatus.agent.name}</p>
+                  <p className="mt-1 text-slate-400">{telegramStatus.agent.phone}{telegramStatus.agent.telegramUsername ? ` · @${telegramStatus.agent.telegramUsername}` : ""}</p>
+                  {telegramStatus.agent.collectionAccount && (
+                    <p className="mt-2 text-emerald-200">
+                      Approved collection account: {telegramStatus.agent.collectionAccount.method} · {telegramStatus.agent.collectionAccount.accountName} · {telegramStatus.agent.collectionAccount.accountNumber}
+                    </p>
+                  )}
+                </div>
+              ) : (
+                <p className="text-sm text-slate-400">No support agent has been assigned to your account yet.</p>
+              )}
+            </section>
+
             <div className="bg-[#1C2541] rounded-2xl p-6 md:p-8 border border-slate-700/50 space-y-6 shadow-xl">
               <div className="space-y-1">
                 <h1 className="text-xl font-bold text-white flex items-center">
@@ -237,6 +320,8 @@ export default function Support() {
                         </span>
                       </div>
                       <p className="text-sm text-slate-400">{t.message}</p>
+                      {t.orderId?.orderId && <p className="text-xs font-semibold text-amber-300">Related store order: {t.orderId.orderId}</p>}
+                      {t.adminReply && <p className="mt-2 whitespace-pre-line rounded-lg bg-emerald-500/10 p-3 text-sm text-emerald-200">Support reply: {t.adminReply}</p>}
                     </div>
                     <span className="px-3 py-1 rounded-full text-xs font-semibold bg-amber-500/10 text-amber-400 border border-amber-500/20 flex items-center shrink-0">
                       <Clock className="w-3 h-3 mr-1" /> {t.status}

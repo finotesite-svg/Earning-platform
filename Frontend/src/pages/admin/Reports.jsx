@@ -11,6 +11,11 @@ import {
   X,
 } from "lucide-react";
 
+const toDateInput = (date) => {
+  const local = new Date(date.getTime() - date.getTimezoneOffset() * 60000);
+  return local.toISOString().slice(0, 10);
+};
+
 function totalFor(items, id) {
   return Number(items.find((item) => item._id === id)?.total || 0);
 }
@@ -18,16 +23,42 @@ function totalFor(items, id) {
 export default function Reports() {
   const [report, setReport] = useState(null);
   const [deposits, setDeposits] = useState([]);
+  const [productPerformance, setProductPerformance] = useState({
+    storeProducts: [],
+    investmentCycles: [],
+  });
+  const [dailyRewardReport, setDailyRewardReport] = useState(null);
+  const [rewardFrom, setRewardFrom] = useState(() => {
+    const date = new Date();
+    date.setDate(1);
+    return toDateInput(date);
+  });
+  const [rewardTo, setRewardTo] = useState(() => toDateInput(new Date()));
+  const [todayDate] = useState(() => toDateInput(new Date()));
   const [error, setError] = useState("");
 
   useEffect(() => {
-    Promise.all([API.get("/admin/reports/financial"), API.get("/admin/deposits")])
-      .then(([reportResponse, depositsResponse]) => {
+    const now = new Date();
+    const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+    const start = monthStart.toISOString();
+    const end = now.toISOString();
+    Promise.all([
+      API.get("/admin/reports/financial"),
+      API.get("/admin/deposits"),
+      API.get("/admin/reports/daily-rewards", { params: { from: start, to: end } }),
+    ])
+      .then(([reportResponse, depositsResponse, rewardResponse]) => {
         setReport(reportResponse.data);
         setDeposits(depositsResponse.data);
+        setDailyRewardReport(rewardResponse.data);
       })
       .catch((err) =>
         setError(err.response?.data?.message || "Unable to load reports."),
+      );
+    API.get("/admin/reports/product-performance")
+      .then(({ data }) => setProductPerformance(data))
+      .catch((err) =>
+        setError(err.response?.data?.message || "Unable to load product performance."),
       );
   }, []);
 
@@ -37,8 +68,17 @@ export default function Reports() {
   const kpis = report?.kpis || {};
 
   const updateDeposit = async (id, status) => {
+    const verificationNote = window.prompt(
+      status === "Approved"
+        ? "Describe how you verified this payment:"
+        : "Enter the rejection reason:",
+    );
+    if (!verificationNote?.trim()) return;
     try {
-      await API.patch(`/admin/deposits/${id}`, { status });
+      await API.patch(`/admin/deposits/${id}`, {
+        status,
+        verificationNote: verificationNote.trim(),
+      });
       setDeposits((current) =>
         current.map((deposit) =>
           deposit._id === id ? { ...deposit, status } : deposit,
@@ -46,6 +86,24 @@ export default function Reports() {
       );
     } catch (err) {
       setError(err.response?.data?.message || "Unable to update deposit.");
+    }
+  };
+
+  const loadDailyRewards = async () => {
+    setError("");
+    if (!rewardFrom || !rewardTo || rewardFrom > rewardTo) {
+      setError("Choose a valid daily reward date range.");
+      return;
+    }
+    try {
+      const from = new Date(`${rewardFrom}T00:00:00`).toISOString();
+      const to = new Date(`${rewardTo}T23:59:59.999`).toISOString();
+      const { data } = await API.get("/admin/reports/daily-rewards", {
+        params: { from, to },
+      });
+      setDailyRewardReport(data);
+    } catch (err) {
+      setError(err.response?.data?.message || "Unable to load daily reward report.");
     }
   };
 
@@ -70,7 +128,7 @@ export default function Reports() {
           </p>
         )}
 
-        <section className="grid grid-cols-1 gap-5 md:grid-cols-3">
+        <section className="grid grid-cols-1 gap-5 md:grid-cols-4">
           <div className="rounded-2xl border border-slate-700/50 bg-[#1C2541] p-6">
             <Users className="h-5 w-5 text-purple-400" />
             <p className="mt-4 text-sm text-slate-400">Total referrals</p>
@@ -95,12 +153,22 @@ export default function Reports() {
               {Number(withdrawalTotals.find((item) => item._id === "Completed")?.amount || 0).toFixed(2)} ETB
             </p>
           </div>
+          <div className="rounded-2xl border border-slate-700/50 bg-[#1C2541] p-6">
+            <Users className="h-5 w-5 text-amber-300" />
+            <p className="mt-4 text-sm text-slate-400">VIP commissions</p>
+            <p className="mt-1 text-2xl font-bold text-white">
+              {Number(report?.vipCommissionTotals?.total || 0).toFixed(2)} ETB
+            </p>
+          </div>
         </section>
 
         <section>
           <h2 className="mb-4 text-lg font-bold text-white">
             Deposit and withdrawal KPIs
           </h2>
+          <p className="mb-4 text-sm text-slate-400">
+            Date windows use {report?.periodTimeZone || "Africa/Addis_Ababa"} time. Deposits are counted when credited; payouts are counted when completed.
+          </p>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
             {["daily", "weekly", "monthly", "overall"].map((period) => {
               const values = kpis[period] || {};
@@ -137,6 +205,59 @@ export default function Reports() {
                 </div>
               );
             })}
+          </div>
+        </section>
+
+        <section className="space-y-4">
+          <div>
+            <h2 className="text-lg font-bold text-white">Product performance</h2>
+            <p className="mt-1 text-sm text-slate-400">
+              Verified store orders and recorded cycle activity are reported separately. Cycle credits reflect configured ledger activity, not independently verified profits.
+            </p>
+          </div>
+          <div className="grid gap-5 lg:grid-cols-2">
+            <div className="overflow-hidden rounded-2xl border border-slate-700/50 bg-[#1C2541]">
+              <h3 className="border-b border-slate-700/60 p-5 font-semibold text-white">Physical store products</h3>
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[560px] text-left text-sm">
+                  <thead className="bg-[#0B132B] text-xs uppercase text-slate-500">
+                    <tr><th className="p-3">Product</th><th className="p-3 text-right">Orders</th><th className="p-3 text-right">Units</th><th className="p-3 text-right">Verified sales</th></tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-700/50">
+                    {productPerformance.storeProducts.map((item) => (
+                      <tr key={item._id}>
+                        <td className="p-3 text-slate-200">{item.productName || "Product"}</td>
+                        <td className="p-3 text-right text-slate-300">{item.orderCount}</td>
+                        <td className="p-3 text-right text-slate-300">{item.unitsSold}</td>
+                        <td className="p-3 text-right font-semibold text-emerald-300">{(Number(item.revenueMinor || 0) / 100).toFixed(2)} ETB</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                {!productPerformance.storeProducts.length && <p className="p-5 text-sm text-slate-500">No verified store sales recorded.</p>}
+              </div>
+            </div>
+            <div className="overflow-hidden rounded-2xl border border-slate-700/50 bg-[#1C2541]">
+              <h3 className="border-b border-slate-700/60 p-5 font-semibold text-white">Investment cycles</h3>
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[560px] text-left text-sm">
+                  <thead className="bg-[#0B132B] text-xs uppercase text-slate-500">
+                    <tr><th className="p-3">Cycle product</th><th className="p-3 text-right">Purchases</th><th className="p-3 text-right">Purchase amount</th><th className="p-3 text-right">Credits recorded</th></tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-700/50">
+                    {productPerformance.investmentCycles.map((item) => (
+                      <tr key={item._id}>
+                        <td className="p-3 text-slate-200">{item.productName || "Cycle product"}<span className="block text-xs text-slate-500">{item.activeCycles} active cycles</span></td>
+                        <td className="p-3 text-right text-slate-300">{item.purchases}</td>
+                        <td className="p-3 text-right text-slate-300">{Number(item.purchaseAmount || 0).toFixed(2)} ETB</td>
+                        <td className="p-3 text-right font-semibold text-amber-200">{Number(item.cycleCredits || 0).toFixed(2)} ETB</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                {!productPerformance.investmentCycles.length && <p className="p-5 text-sm text-slate-500">No investment cycle purchases recorded.</p>}
+              </div>
+            </div>
           </div>
         </section>
 
@@ -212,13 +333,74 @@ export default function Reports() {
         </section>
 
         <section className="rounded-2xl border border-slate-700/50 bg-[#1C2541] p-6">
+          <div className="flex flex-wrap items-end justify-between gap-4">
+            <div>
+              <h2 className="text-lg font-bold text-white">Daily reward report</h2>
+              <p className="mt-1 text-sm text-slate-400">Ledger-based claims and reward totals for the selected dates.</p>
+            </div>
+            <div className="flex flex-wrap items-end gap-3">
+              <label className="text-xs text-slate-400">
+                From
+                <input type="date" value={rewardFrom} max={rewardTo} onChange={(event) => setRewardFrom(event.target.value)}
+                  className="mt-1 block rounded-lg border border-slate-600 bg-[#0B132B] px-3 py-2 text-sm text-white" />
+              </label>
+              <label className="text-xs text-slate-400">
+                To
+                <input type="date" value={rewardTo} min={rewardFrom} max={todayDate}
+                  onChange={(event) => setRewardTo(event.target.value)}
+                  className="mt-1 block rounded-lg border border-slate-600 bg-[#0B132B] px-3 py-2 text-sm text-white" />
+              </label>
+              <button type="button" onClick={loadDailyRewards}
+                className="rounded-lg bg-emerald-700 px-4 py-2 text-sm font-semibold text-white">
+                Apply dates
+              </button>
+            </div>
+          </div>
+          <div className="mt-5 grid gap-4 sm:grid-cols-2">
+            <div className="rounded-xl bg-[#0B132B] p-4">
+              <p className="text-sm text-slate-400">Total reward credits</p>
+              <p className="mt-1 text-xl font-bold text-white">
+                {Number(dailyRewardReport?.summary.totalAmount || 0).toFixed(2)} ETB
+              </p>
+            </div>
+            <div className="rounded-xl bg-[#0B132B] p-4">
+              <p className="text-sm text-slate-400">Claims</p>
+              <p className="mt-1 text-xl font-bold text-white">{dailyRewardReport?.summary.claims || 0}</p>
+            </div>
+          </div>
+          <div className="mt-5 overflow-x-auto">
+            <table className="w-full min-w-[560px] text-left text-sm">
+              <thead className="text-xs uppercase text-slate-500">
+                <tr>
+                  <th className="py-2">Member</th>
+                  <th className="py-2 text-right">Claims</th>
+                  <th className="py-2 text-right">Total rewards</th>
+                  <th className="py-2 text-right">Last claim</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-700/50">
+                {(dailyRewardReport?.members || []).map((member) => (
+                  <tr key={member._id}>
+                    <td className="py-2">{member.user?.name || "Member"} · {member.user?.phone || "—"}</td>
+                    <td className="py-2 text-right">{member.claims}</td>
+                    <td className="py-2 text-right">{Number(member.totalAmount).toFixed(2)} ETB</td>
+                    <td className="py-2 text-right">{member.lastClaimAt ? new Date(member.lastClaimAt).toLocaleDateString() : "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {!dailyRewardReport?.members?.length && <p className="py-3 text-sm text-slate-500">No reward claims for this date range.</p>}
+          </div>
+        </section>
+
+        <section className="rounded-2xl border border-slate-700/50 bg-[#1C2541] p-6">
           <h2 className="mb-4 text-lg font-bold text-white">Recent audit activity</h2>
           <div className="space-y-3">
             {(report?.recentAuditLogs || []).map((log) => (
               <div key={log._id} className="flex justify-between gap-4 text-sm">
                 <span className="text-slate-300">{log.action}</span>
                 <span className="text-right text-slate-500">
-                  {log.adminId?.name || "Admin"} ·{" "}
+                  {log.actorId?.name || log.adminId?.name || "Admin"} ·{" "}
                   {new Date(log.createdAt).toLocaleDateString()}
                 </span>
               </div>

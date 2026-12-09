@@ -35,11 +35,12 @@ export default function Login() {
     const fullPhoneNumber = `+251${phone}`;
 
     try {
+      await API.get("/auth/csrf");
       const response = await API.post("/auth/login", {
         phone: fullPhoneNumber,
         password,
       });
-      login(response.data.user, response.data.token);
+      login(response.data.user);
       navigate("/");
     } catch (err) {
       setError(err.response?.data?.message || "Unable to sign in.");
@@ -130,6 +131,16 @@ export default function Login() {
             </button>
           </div>
         </form>
+
+        <p className="text-center text-sm mt-4">
+          <Link to="/reset-password" className="text-[#00A86B] font-medium hover:underline">
+            Forgot your password?
+          </Link>
+          <span className="mx-2 text-slate-600">·</span>
+          <Link to="/verify" className="text-[#00A86B] font-medium hover:underline">
+            Verify phone
+          </Link>
+        </p>
 
         <p className="text-center text-slate-400 text-sm mt-6 font-normal">
           Don't have an account?{" "}

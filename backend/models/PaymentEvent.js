@@ -5,13 +5,15 @@ const paymentEventSchema = new mongoose.Schema({
   withdrawalRequestId: { type: mongoose.Schema.Types.ObjectId, ref: 'WithdrawalRequest' },
   event: { 
     type: String, 
-    enum: ['initiated', 'completed', 'rejected', 'refunded'], 
+    enum: ['initiated', 'processing', 'payout_submitted', 'completed', 'rejected', 'refunded'],
     required: true 
   },
   amount: { type: Number, required: true },
   metadata: { type: mongoose.Schema.Types.Mixed },
   processedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' }
 }, { timestamps: true });
+
+paymentEventSchema.index({ event: 1, createdAt: 1 });
 
 module.exports = mongoose.model('PaymentEvent', paymentEventSchema);
 

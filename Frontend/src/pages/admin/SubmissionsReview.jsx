@@ -11,6 +11,8 @@ import {
 export default function SubmissionsReview() {
   const [submissions, setSubmissions] = useState([]);
   const [error, setError] = useState("");
+  const [statusFilter, setStatusFilter] = useState("Pending");
+  const [search, setSearch] = useState("");
 
   useEffect(() => {
     API.get("/admin/submissions")
@@ -22,14 +24,19 @@ export default function SubmissionsReview() {
 
   const handleAction = async (id, newStatus) => {
     setError("");
+    const rejectionReason = newStatus === "Rejected"
+      ? window.prompt("Explain why this submission or appeal is rejected:")
+      : "";
+    if (newStatus === "Rejected" && !rejectionReason?.trim()) return;
     try {
       const { data } = await API.put(`/admin/submissions/${id}`, {
         status: newStatus,
+        rejectionReason: rejectionReason?.trim(),
       });
       setSubmissions((current) =>
         current.map((sub) =>
           (sub._id || sub.id) === id
-            ? { ...sub, status: data.submission.status }
+            ? { ...sub, ...data.submission }
             : sub,
         ),
       );
@@ -37,6 +44,12 @@ export default function SubmissionsReview() {
       setError(err.response?.data?.message || "Unable to review submission.");
     }
   };
+
+  const filteredSubmissions = submissions.filter((submission) => {
+    const matchesStatus = statusFilter === "All" || submission.status === statusFilter;
+    const searchText = `${submission.userId?.name || ""} ${submission.userId?.phone || ""} ${submission.taskId?.title || ""}`.toLowerCase();
+    return matchesStatus && searchText.includes(search.toLowerCase());
+  });
 
   return (
     <div className="min-h-screen bg-[#0B132B] text-slate-100">
@@ -61,6 +74,17 @@ export default function SubmissionsReview() {
               {error}
             </p>
           )}
+          <div className="flex flex-col gap-3 p-4 sm:flex-row">
+            <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}
+              className="rounded-xl border border-slate-700 bg-[#0B132B] px-3 py-2 text-sm text-white">
+              {["Pending", "Appealed", "Approved", "Rejected", "All"].map((status) =>
+                <option key={status} value={status}>{status}</option>,
+              )}
+            </select>
+            <input value={search} onChange={(event) => setSearch(event.target.value)}
+              placeholder="Search user or task"
+              className="flex-1 rounded-xl border border-slate-700 bg-[#0B132B] px-3 py-2 text-sm text-white" />
+          </div>
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
@@ -68,26 +92,54 @@ export default function SubmissionsReview() {
                   <th className="p-4 font-semibold">User</th>
                   <th className="p-4 font-semibold">Task Title</th>
                   <th className="p-4 font-semibold">Proof / Link</th>
+                  <th className="p-4 font-semibold">Review / Appeal</th>
                   <th className="p-4 font-semibold">Status</th>
                   <th className="p-4 font-semibold text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-700/40 text-sm">
-                {submissions.map((sub) => (
+                {filteredSubmissions.map((sub) => (
                   <tr                   key={sub._id || sub.id} className="hover:bg-slate-800/20 transition">
                     <td className="p-4 font-medium text-white">
                       {sub.userId?.name || sub.userId?.phone || "User"}
                     </td>
-                    <td className="p-4 text-slate-300">{sub.taskId?.title || "Task"}</td>
-                    <td className="p-4">
-                      <a
-                        href={sub.evidence}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="text-[#00A86B] hover:underline inline-flex items-center text-xs"
-                      >
-                        View Proof <ExternalLink className="w-3 h-3 ml-1" />
-                      </a>
+                    <td className="p-4 text-slate-300">
+                      {sub.taskSnapshot?.title || sub.taskId?.title || "Task"}
+                      <span className="mt-1 block text-xs text-slate-500">
+                        {sub.taskSnapshot?.category || sub.taskId?.category || "general"}
+                        {Number.isFinite(sub.rewardSnapshot) && ` · ${Number(sub.rewardSnapshot).toFixed(2)} ETB`}
+                      </span>
+                    </td>
+                    <td className="max-w-xs p-4">
+                      <div className="space-y-2">
+                        {(sub.evidenceItems?.length ? sub.evidenceItems : [sub.evidence]).map((evidence, index) => (
+                          <div key={`${index}-${String(evidence).slice(0, 40)}`}>
+                            {evidence?.startsWith("data:image/") ? (
+                              <a href={evidence} target="_blank" rel="noopener noreferrer" className="text-[#00A86B]">
+                                <img src={evidence} alt={`Task proof ${index + 1}`} className="max-h-24 max-w-40 rounded-lg object-cover" />
+                                <span className="text-xs">View image {index + 1}</span>
+                              </a>
+                            ) : /^https?:\/\//i.test(evidence || "") ? (
+                              <a href={evidence} target="_blank" rel="noopener noreferrer"
+                                className="text-[#00A86B] hover:underline inline-flex items-center text-xs">
+                                View proof {index + 1} <ExternalLink className="w-3 h-3 ml-1" />
+                              </a>
+                            ) : (
+                              <p className="whitespace-pre-wrap break-words text-xs text-slate-300">{evidence}</p>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </td>
+                    <td className="max-w-xs p-4 text-xs text-slate-300">
+                      {sub.appealText && <p className="mb-2 text-amber-300">Appeal: {sub.appealText}</p>}
+                      {sub.rejectionReason && <p className="mb-2 text-red-300">Reason: {sub.rejectionReason}</p>}
+                      {sub.reviewHistory?.map((item, index) => (
+                        <p key={`${item.createdAt}-${index}`} className="text-slate-500">
+                          {item.status} · {new Date(item.createdAt).toLocaleString()}
+                          {item.reason ? `: ${item.reason}` : ""}
+                        </p>
+                      ))}
                     </td>
                     <td className="p-4">
                       <span
@@ -103,14 +155,14 @@ export default function SubmissionsReview() {
                       </span>
                     </td>
                     <td className="p-4 text-right space-x-2">
-                      {sub.status === "Pending" ? (
+                      {sub.status === "Pending" || sub.status === "Appealed" ? (
                         <>
                           <button
                             onClick={() => handleAction(sub._id || sub.id, "Approved")}
                             className="bg-emerald-500/10 hover:bg-emerald-500/20 text-[#00A86B] px-3 py-1.5 rounded-xl text-xs font-semibold transition cursor-pointer inline-flex items-center"
                           >
                             <CheckCircle2 className="w-3.5 h-3.5 mr-1" />{" "}
-                            Approve
+                            {sub.status === "Appealed" ? "Approve appeal" : "Approve"}
                           </button>
                           <button
                             onClick={() => handleAction(sub._id || sub.id, "Rejected")}
@@ -130,6 +182,9 @@ export default function SubmissionsReview() {
               </tbody>
             </table>
           </div>
+          {!filteredSubmissions.length && (
+            <p className="p-6 text-center text-sm text-slate-500">No submissions match this filter.</p>
+          )}
         </div>
       </main>
     </div>

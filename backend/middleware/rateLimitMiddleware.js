@@ -6,6 +6,7 @@ const authLimiter = rateLimit({
   message: "Too many authentication attempts. Please try again later.",
   standardHeaders: true,
   legacyHeaders: false,
+  skip: (req) => req.method === "GET" && req.path === "/csrf",
 });
 
 const withdrawalLimiter = rateLimit({

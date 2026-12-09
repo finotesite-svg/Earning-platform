@@ -40,8 +40,8 @@ export default function Register() {
       setError("Enter a valid 9-digit Ethiopian phone number.");
       return;
     }
-    if (password.length < 6) {
-      setError("Password must contain at least 6 characters.");
+    if (password.length < 8 || !/[a-z]/i.test(password) || !/\d/.test(password)) {
+      setError("Use at least 8 characters, including at least one letter and one number.");
       return;
     }
     if (password !== confirmPassword) {
@@ -53,13 +53,14 @@ export default function Register() {
     const fullPhoneNumber = `+251${phone}`;
 
     try {
+      await API.get("/auth/csrf");
       const response = await API.post("/auth/register", {
         name: name.trim(),
         phone: fullPhoneNumber,
         password,
         referralCode: referralCode.trim() || undefined,
       });
-      login(response.data.user, response.data.token);
+      login(response.data.user);
       navigate("/");
     } catch (err) {
       setError(err.response?.data?.message || "Unable to create account.");
@@ -127,7 +128,7 @@ export default function Register() {
 
           <div>
             <label className="block text-sm font-medium text-slate-300 mb-2">
-              Password
+              Password (8+ characters, with a letter and number)
             </label>
             <div className="relative flex items-center">
               <Lock className="absolute left-4 w-5 h-5 text-slate-400" />
@@ -209,6 +210,14 @@ export default function Register() {
             className="text-[#00A86B] font-medium hover:underline"
           >
             Sign in
+          </Link>
+        </p>
+        <p className="text-center text-sm mt-3">
+          <Link
+            to={phone ? `/verify?phone=%2B251${phone}` : "/verify"}
+            className="text-[#00A86B] font-medium hover:underline"
+          >
+            Verify your phone number
           </Link>
         </p>
       </div>

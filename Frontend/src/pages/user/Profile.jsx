@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import Navbar from "../../components/Navbar";
 import API from "../../services/api";
 import { useAuth } from "../../context/useAuth";
@@ -16,13 +17,15 @@ import {
 } from "lucide-react";
 
 export default function Profile() {
-  const { login, user } = useAuth();
+  const { login, user, logout } = useAuth();
+  const navigate = useNavigate();
   const isAdmin = String(user?.role).toLowerCase() === "admin";
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [paymentAccounts, setPaymentAccounts] = useState([]);
+  const [sessions, setSessions] = useState([]);
   const [paymentMethod, setPaymentMethod] = useState("telebirr");
   const [paymentAccountNumber, setPaymentAccountNumber] = useState("");
   const [paymentAccountName, setPaymentAccountName] = useState("");
@@ -36,14 +39,16 @@ export default function Profile() {
   useEffect(() => {
     const loadProfile = async () => {
       try {
-        const [response, paymentResponse] = await Promise.all([
+        const [response, paymentResponse, sessionsResponse] = await Promise.all([
           API.get("/users/me"),
           API.get("/users/me/payment-accounts"),
+          API.get("/users/me/sessions"),
         ]);
         const profile = response.data.user || response.data;
         setName(profile.name || "");
         setPhone((profile.phone || "").replace(/^\+251/, ""));
         setPaymentAccounts(paymentResponse.data);
+        setSessions(sessionsResponse.data);
       } catch (err) {
         setError(err.response?.data?.message || "Unable to load profile.");
       }
@@ -51,6 +56,20 @@ export default function Profile() {
 
     loadProfile();
   }, []);
+
+  const handleRevokeSession = async (id) => {
+    setError("");
+    try {
+      const { data } = await API.delete(`/users/me/sessions/${id}`);
+      setSessions((current) => current.filter((session) => session._id !== id));
+      if (data.currentSession) {
+        await logout();
+        navigate("/login");
+      }
+    } catch (requestError) {
+      setError(requestError.response?.data?.message || "Unable to revoke session.");
+    }
+  };
 
   const resetPaymentAccountForm = () => {
     setPaymentAccountNumber("");
@@ -139,7 +158,7 @@ export default function Profile() {
         });
       }
 
-      login({ ...user, ...updatedUser }, localStorage.getItem("token"));
+      login({ ...user, ...updatedUser });
       setCurrentPassword("");
       setNewPassword("");
       setSuccess("Profile updated successfully!");
@@ -169,6 +188,41 @@ export default function Profile() {
             </p>
           </div>
         </div>
+
+        <section className="space-y-4 rounded-2xl border border-slate-700/50 bg-[#1C2541] p-6 md:p-8">
+          <div>
+            <h2 className="text-lg font-bold text-white">Active sessions</h2>
+            <p className="mt-1 text-sm text-slate-400">
+              Revoke sessions you no longer recognize. Password changes sign out other devices.
+            </p>
+          </div>
+          <div className="space-y-3">
+            {sessions.map((session) => (
+              <div
+                key={session._id}
+                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-700/60 bg-[#0B132B] p-4"
+              >
+                <div>
+                  <p className="font-semibold text-white">
+                    {session.deviceLabel}
+                    {session.isCurrent && <span className="ml-2 text-xs text-emerald-400">Current session</span>}
+                  </p>
+                  <p className="mt-1 text-xs text-slate-400">
+                    Last active {new Date(session.lastSeenAt).toLocaleString()}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleRevokeSession(session._id)}
+                  className="rounded-lg border border-red-500/30 px-3 py-2 text-xs font-semibold text-red-400 hover:bg-red-500/10"
+                >
+                  Revoke
+                </button>
+              </div>
+            ))}
+            {!sessions.length && <p className="text-sm text-slate-500">No active sessions found.</p>}
+          </div>
+        </section>
 
         {success && (
           <div className="bg-emerald-500/10 border border-emerald-500/50 text-emerald-400 p-4 rounded-xl text-sm flex items-center">
@@ -246,10 +300,11 @@ export default function Profile() {
 
               <div>
                 <label className="block text-sm font-medium text-slate-300 mb-2">
-                  New Password
+                  New Password (8+ characters, letter and number)
                 </label>
                 <input
                   type="password"
+                  minLength={8}
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
                   placeholder="••••••••"

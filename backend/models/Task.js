@@ -7,12 +7,17 @@ const taskSchema = new mongoose.Schema({
   link: { type: String, default: '' },
   imageUrl: { type: String, default: '' },
   reward: { type: Number, required: true },
+  category: { type: String, trim: true, default: 'general', maxlength: 60 },
+  difficulty: { type: String, enum: ['Easy', 'Medium', 'Hard'], default: 'Medium' },
+  checklist: { type: [String], default: [] },
+  capacity: { type: Number, default: null, min: 1 },
+  completedCount: { type: Number, default: 0, min: 0 },
+  reservedCount: { type: Number, default: 0, min: 0 },
+  startsAt: { type: Date },
   deadline: { type: Date },
   expiresAt: { type: Date, index: true },
   isActive: { type: Boolean, default: true },
   eligibilityRules: { type: mongoose.Schema.Types.Mixed, default: {} }
 }, { timestamps: true });
-
-taskSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
 
 module.exports = mongoose.model('Task', taskSchema);

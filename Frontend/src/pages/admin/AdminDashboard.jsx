@@ -11,6 +11,9 @@ import {
   RefreshCw,
   Settings,
   BarChart3,
+  CircleDollarSign,
+  Package,
+  LifeBuoy,
 } from "lucide-react";
 
 export default function AdminDashboard() {
@@ -54,7 +57,7 @@ export default function AdminDashboard() {
   const queue = [
     ...submissions.map((submission) => ({
       id: submission._id,
-      type: "Task review",
+      type: submission.status === "Appealed" ? "Task appeal" : "Task review",
       name: submission.userId?.name || "Unknown member",
       detail: submission.taskId?.title || "Task submission",
       createdAt: submission.createdAt,
@@ -68,13 +71,39 @@ export default function AdminDashboard() {
       createdAt: withdrawal.createdAt,
       to: "/admin/withdrawals",
     })),
+    ...(overview?.recentDeposits || []).map((deposit) => ({
+      id: deposit._id,
+      type: "Recharge approval",
+      name: deposit.userId?.name || "Unknown member",
+      detail: `${Number(deposit.amount || 0).toFixed(2)} ETB · ${deposit.orderId || "Deposit request"}`,
+      createdAt: deposit.createdAt,
+      to: "/admin/deposits",
+    })),
+    ...(overview?.recentStoreOrders || []).map((order) => ({
+      id: order._id,
+      type: "Store order",
+      name: order.userId?.name || "Unknown member",
+      detail: `${order.orderId} · ${order.status}`,
+      createdAt: order.createdAt,
+      to: "/admin/store-orders",
+    })),
+    ...(overview?.recentSupportTickets || []).map((ticket) => ({
+      id: ticket._id,
+      type: "Support ticket",
+      name: ticket.userId?.name || "Unknown member",
+      detail: ticket.orderId?.orderId
+        ? `${ticket.subject} · Order ${ticket.orderId.orderId}`
+        : ticket.subject,
+      createdAt: ticket.createdAt,
+      to: "/admin/support",
+    })),
   ]
     .sort((left, right) => new Date(right.createdAt) - new Date(left.createdAt))
-    .slice(0, 6);
+    .slice(0, 8);
 
   const stats = [
     {
-      label: "Total members",
+      label: "Total accounts",
       value: overview?.totalUsers?.toLocaleString() ?? "—",
       note: "Registered accounts",
       icon: Users,
@@ -84,15 +113,15 @@ export default function AdminDashboard() {
     {
       label: "Active tasks",
       value: overview?.activeTasks?.toLocaleString() ?? "—",
-      note: "Currently available",
+      note: "Enabled in task settings",
       icon: CheckSquare,
       color: "text-emerald-700 bg-emerald-50",
       to: "/admin/tasks",
     },
     {
-      label: "Reviews waiting",
+      label: "Task reviews waiting",
       value: overview?.pendingSubmissionCount?.toLocaleString() ?? "—",
-      note: "Task submissions",
+      note: "Pending submissions and appeals",
       icon: ClipboardCheck,
       color: "text-amber-700 bg-amber-50",
       to: "/admin/submissions",
@@ -104,6 +133,62 @@ export default function AdminDashboard() {
       icon: Wallet,
       color: "text-rose-700 bg-rose-50",
       to: "/admin/withdrawals",
+    },
+    {
+      label: "Active accounts",
+      value: overview?.activeUsers?.toLocaleString() ?? "—",
+      note: "Accounts able to sign in",
+      icon: Users,
+      color: "text-sky-700 bg-sky-50",
+      to: "/admin/users",
+    },
+    {
+      label: "Completed tasks",
+      value: overview?.completedTasks?.toLocaleString() ?? "—",
+      note: "Approved submissions",
+      icon: CheckSquare,
+      color: "text-emerald-700 bg-emerald-50",
+      to: "/admin/submissions",
+    },
+    {
+      label: "All-time task rewards",
+      value: `${Number(overview?.taskRewardsPaid || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ETB`,
+      note: "Credited from task ledger entries",
+      icon: CircleDollarSign,
+      color: "text-amber-700 bg-amber-50",
+      to: "/admin/reports",
+    },
+    {
+      label: "All-time verified store sales",
+      value: `${Number(overview?.verifiedStoreSales || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ETB`,
+      note: "Excludes cancelled and refunded orders",
+      icon: Package,
+      color: "text-purple-700 bg-purple-50",
+      to: "/admin/reports",
+    },
+    {
+      label: "Recharge approvals",
+      value: overview?.pendingDepositCount?.toLocaleString() ?? "—",
+      note: "Awaiting payment verification",
+      icon: CircleDollarSign,
+      color: "text-emerald-700 bg-emerald-50",
+      to: "/admin/deposits",
+    },
+    {
+      label: "Orders to fulfill",
+      value: overview?.pendingStoreOrderCount?.toLocaleString() ?? "—",
+      note: "Verified payments awaiting completion",
+      icon: Package,
+      color: "text-amber-700 bg-amber-50",
+      to: "/admin/store-orders",
+    },
+    {
+      label: "Open support tickets",
+      value: overview?.openSupportTicketCount?.toLocaleString() ?? "—",
+      note: "Pending or in progress",
+      icon: LifeBuoy,
+      color: "text-rose-700 bg-rose-50",
+      to: "/admin/support",
     },
   ];
 
@@ -164,7 +249,7 @@ export default function AdminDashboard() {
 
         <section
           aria-label="Platform statistics"
-          className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4"
+          className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-5"
         >
           {stats.map(({ label, value, note, icon: Icon, color, to }) => (
             <Link
@@ -199,7 +284,7 @@ export default function AdminDashboard() {
               <div>
                 <h2 className="font-bold text-[#18271f]">Needs attention</h2>
                 <p className="mt-1 text-xs text-slate-500">
-                  Latest pending reviews and withdrawal requests
+                  Latest submissions, payments, orders, payouts, and support tickets
                 </p>
               </div>
               <span className="rounded-full bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-800">
@@ -216,10 +301,24 @@ export default function AdminDashboard() {
                       className="flex min-w-0 items-center gap-3 px-5 py-4 transition hover:bg-[#f8faf8] sm:gap-4 sm:px-6"
                     >
                       <span
-                        className={`inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full ${item.type === "Withdrawal" ? "bg-rose-50 text-rose-700" : "bg-amber-50 text-amber-700"}`}
+                        className={`inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full ${
+                          item.type === "Withdrawal" || item.type === "Support ticket"
+                            ? "bg-rose-50 text-rose-700"
+                            : item.type === "Recharge approval"
+                              ? "bg-emerald-50 text-emerald-700"
+                              : item.type === "Store order"
+                                ? "bg-purple-50 text-purple-700"
+                                : "bg-amber-50 text-amber-700"
+                        }`}
                       >
                         {item.type === "Withdrawal" ? (
                           <Wallet className="h-4 w-4" />
+                        ) : item.type === "Recharge approval" ? (
+                          <CircleDollarSign className="h-4 w-4" />
+                        ) : item.type === "Store order" ? (
+                          <Package className="h-4 w-4" />
+                        ) : item.type === "Support ticket" ? (
+                          <LifeBuoy className="h-4 w-4" />
                         ) : (
                           <ClipboardCheck className="h-4 w-4" />
                         )}
@@ -258,7 +357,7 @@ export default function AdminDashboard() {
                 <p className="mt-1 text-xs text-slate-500">
                   {isLoading
                     ? "Pending items will appear here."
-                    : "There are no pending reviews or payouts."}
+                    : "There are no pending submissions, payments, orders, payouts, or support tickets."}
                 </p>
               </div>
             )}
@@ -295,14 +394,50 @@ export default function AdminDashboard() {
                   icon: Users,
                 },
                 {
+                  label: "Review VIP applications",
+                  detail: "Approve qualifying members",
+                  to: "/admin/vip",
+                  icon: Users,
+                },
+                {
                   label: "Manage tasks",
                   detail: "Create and maintain tasks",
                   to: "/admin/tasks",
                   icon: CheckSquare,
                 },
                 {
+                  label: "Manage cycle products",
+                  detail: "Edit configured product cycles and terms",
+                  to: "/admin/products",
+                  icon: BarChart3,
+                },
+                {
+                  label: "Manage store inventory",
+                  detail: "Products, stock, and customer orders",
+                  to: "/admin/store-products",
+                  icon: ClipboardCheck,
+                },
+                {
+                  label: "Fulfill store orders",
+                  detail: "Progress paid orders and manage refunds",
+                  to: "/admin/store-orders",
+                  icon: Package,
+                },
+                {
+                  label: "Support tickets",
+                  detail: "Reply to customers and resolve issues",
+                  to: "/admin/support",
+                  icon: LifeBuoy,
+                },
+                {
+                  label: "Review recharge payments",
+                  detail: "Check evidence before crediting wallets",
+                  to: "/admin/deposits",
+                  icon: Wallet,
+                },
+                {
                   label: "Platform settings",
-                  detail: "Fees, bonuses, and limits",
+                  detail: "Recharge accounts, tiers, fees, and limits",
                   to: "/admin/settings",
                   icon: Settings,
                 },

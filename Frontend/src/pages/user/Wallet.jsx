@@ -5,7 +5,6 @@ import {
   Wallet as WalletIcon,
   ArrowUpRight,
   History,
-  CreditCard,
   CheckCircle2,
   AlertCircle,
   Loader2,
@@ -31,16 +30,18 @@ export default function Wallet() {
   const [depositAmount, setDepositAmount] = useState("");
   const [depositMethod, setDepositMethod] = useState("telebirr");
   const [depositReference, setDepositReference] = useState("");
+  const [depositEvidence, setDepositEvidence] = useState("");
+  const [depositLoading, setDepositLoading] = useState(false);
+  const [withdrawalPolicy, setWithdrawalPolicy] = useState({
+    minWithdrawal: 200,
+    dailyLimit: 0,
+    monthlyLimit: 0,
+    platformFeePercent: 5,
+  });
+  const [isWithdrawConfirmOpen, setIsWithdrawConfirmOpen] = useState(false);
   const approvedPaymentAccounts = paymentAccounts.filter(
     (account) => account.status === "Approved",
   );
-
-  useEffect(() => {
-    if (!approvedPaymentAccounts.length) return;
-    const firstAccount = approvedPaymentAccounts[0];
-    setPaymentMethod(firstAccount.method);
-    setAccountNumber(firstAccount.accountNumber);
-  }, [paymentAccounts]);
 
   const loadRechargeAccounts = async () => {
     try {
@@ -67,15 +68,26 @@ export default function Wallet() {
           const withdrawalsResponse = await API.get("/withdrawal/my-requests");
           setWithdrawals(withdrawalsResponse.data);
         } catch (err) {
-          setWithdrawals([]);
-          setErrorMsg(
-            err.response?.data?.message ||
-              "Unable to load withdrawal history.",
+          setErrorMsg(err.response?.data?.message || "Unable to load withdrawal history.");
+        }
+        try {
+          const policyResponse = await API.get("/users/withdrawal-policy");
+          setWithdrawalPolicy(policyResponse.data);
+        } catch (err) {
+          setErrorMsg((current) =>
+            current || err.response?.data?.message || "Unable to load withdrawal limits.",
           );
         }
         try {
           const paymentResponse = await API.get("/users/me/payment-accounts");
           setPaymentAccounts(paymentResponse.data);
+          const firstApprovedAccount = paymentResponse.data.find(
+            (account) => account.status === "Approved",
+          );
+          if (firstApprovedAccount) {
+            setPaymentMethod(firstApprovedAccount.method);
+            setAccountNumber(firstApprovedAccount.accountNumber);
+          }
         } catch {
           setPaymentAccounts([]);
         }
@@ -88,19 +100,26 @@ export default function Wallet() {
     loadWallet();
   }, []);
 
-  const handleWithdraw = async (e) => {
+  const handleWithdraw = (e) => {
     e.preventDefault();
     setErrorMsg("");
     setSuccessMsg("");
 
     const withdrawAmount = parseFloat(amount);
+    const fee = (withdrawAmount * withdrawalPolicy.platformFeePercent) / 100;
+    const totalDeduction = withdrawAmount + fee;
 
     if (!withdrawAmount || withdrawAmount <= 0) {
       setErrorMsg("Please enter a valid withdrawal amount.");
       return;
     }
 
-    if (withdrawAmount > balance) {
+    if (withdrawAmount < withdrawalPolicy.minWithdrawal) {
+      setErrorMsg(`Minimum withdrawal is ${withdrawalPolicy.minWithdrawal} ETB.`);
+      return;
+    }
+
+    if (totalDeduction > balance) {
       setErrorMsg("Insufficient balance for this withdrawal.");
       return;
     }
@@ -110,10 +129,15 @@ export default function Wallet() {
       return;
     }
 
+    setIsWithdrawConfirmOpen(true);
+  };
+
+  const confirmWithdrawal = async () => {
     setLoading(true);
+    setErrorMsg("");
     try {
       const response = await API.post("/withdrawal/request", {
-        amount: withdrawAmount,
+        amount: Number(amount),
         paymentMethod,
         accountNumber,
       });
@@ -123,6 +147,7 @@ export default function Wallet() {
       setSuccessMsg("Withdrawal request submitted successfully!");
       setAmount("");
       setAccountNumber("");
+      setIsWithdrawConfirmOpen(false);
     } catch (err) {
       setErrorMsg(
         err.response?.data?.message || "Unable to submit withdrawal request.",
@@ -135,19 +160,24 @@ export default function Wallet() {
   const handleDepositSubmit = async (e) => {
     e.preventDefault();
     setRechargeError("");
+    setDepositLoading(true);
     try {
       await API.post("/users/deposits", {
         amount: Number(depositAmount),
         paymentMethod: depositMethod,
         reference: depositReference,
+        paymentEvidence: depositEvidence,
       });
       setDepositAmount("");
       setDepositReference("");
+      setDepositEvidence("");
       setSuccessMsg("Deposit submitted for admin approval.");
     } catch (err) {
       setRechargeError(
         err.response?.data?.message || "Unable to submit deposit.",
       );
+    } finally {
+      setDepositLoading(false);
     }
   };
 
@@ -213,10 +243,19 @@ export default function Wallet() {
                   required
                   value={amount}
                   onChange={(e) => setAmount(e.target.value)}
+                  min={withdrawalPolicy.minWithdrawal}
                   placeholder="0.00"
                   className="w-full bg-[#0B132B] border border-slate-700/60 rounded-xl py-3 px-4 text-white placeholder-slate-500 focus:outline-none focus:border-[#00A86B]"
                 />
               </div>
+
+              <p className="text-xs text-slate-400">
+                Minimum: {withdrawalPolicy.minWithdrawal} ETB
+                {withdrawalPolicy.dailyLimit > 0 &&
+                  ` · Daily limit: ${withdrawalPolicy.dailyLimit} ETB`}
+                {withdrawalPolicy.monthlyLimit > 0 &&
+                  ` · Monthly limit: ${withdrawalPolicy.monthlyLimit} ETB`}
+              </p>
 
               <div>
                 <label className="block text-sm font-medium text-slate-300 mb-2">
@@ -283,7 +322,7 @@ export default function Wallet() {
                 {loading ? (
                   <Loader2 className="animate-spin h-5 w-5" />
                 ) : (
-                  "Withdraw Funds"
+                  "Review Withdrawal"
                 )}
               </button>
             </form>
@@ -302,6 +341,7 @@ export default function Wallet() {
                   <thead>
                     <tr className="border-b border-slate-700/60 text-slate-400 text-xs uppercase tracking-wider">
                       <th className="py-3 px-4 font-semibold">Amount</th>
+                      <th className="py-3 px-4 font-semibold">Fee</th>
                       <th className="py-3 px-4 font-semibold">Status</th>
                       <th className="py-3 px-4 font-semibold text-right">
                         Date
@@ -315,7 +355,11 @@ export default function Wallet() {
                         className="hover:bg-slate-800/30 transition"
                       >
                         <td className="py-4 px-4 font-bold text-white">
-                          {item.amount}
+                          {Number(item.amount).toFixed(2)} ETB
+                          <span className="block text-xs font-normal text-slate-400">payout</span>
+                        </td>
+                        <td className="py-4 px-4 text-slate-300">
+                          {Number(item.feeAmount || 0).toFixed(2)} ETB
                         </td>
                         <td className="py-4 px-4">
                           <span
@@ -460,13 +504,83 @@ export default function Wallet() {
                   placeholder="Payment reference / transaction ID"
                   className="w-full rounded-xl border border-slate-700/60 bg-[#1C2541] px-4 py-3 text-white placeholder-slate-500 focus:outline-none focus:border-[#00A86B]"
                 />
+                <label className="block text-sm text-slate-300">
+                  Payment receipt (image or PDF, up to 1 MB)
+                  <input
+                    required
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp,application/pdf"
+                    className="mt-2 block w-full text-sm text-slate-400 file:mr-3 file:rounded-lg file:border-0 file:bg-emerald-500/10 file:px-3 file:py-2 file:text-emerald-300"
+                    onChange={(event) => {
+                      const file = event.target.files?.[0];
+                      if (!file) return;
+                      if (file.size > 1024 * 1024) {
+                        setRechargeError("The payment receipt must be 1 MB or smaller.");
+                        event.target.value = "";
+                        return;
+                      }
+                      const reader = new FileReader();
+                      reader.onload = () => setDepositEvidence(reader.result);
+                      reader.onerror = () => setRechargeError("Unable to read the selected receipt.");
+                      reader.readAsDataURL(file);
+                    }}
+                  />
+                </label>
                 <button
                   type="submit"
-                  className="w-full rounded-xl bg-[#00A86B] px-4 py-3 font-bold text-white hover:bg-[#00915c]"
+                  disabled={depositLoading || !depositEvidence}
+                  className="w-full rounded-xl bg-[#00A86B] px-4 py-3 font-bold text-white hover:bg-[#00915c] disabled:opacity-60"
                 >
-                  Submit Deposit
+                  {depositLoading ? "Submitting..." : "Submit Deposit"}
                 </button>
               </form>
+            </div>
+          </div>
+        </div>
+      )}
+      {isWithdrawConfirmOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+          <div className="w-full max-w-md rounded-2xl border border-slate-700 bg-[#1C2541] p-6 shadow-2xl">
+            <h2 className="text-xl font-bold text-white">Confirm withdrawal</h2>
+            <p className="mt-2 text-sm text-slate-400">
+              Verify the payout amount and wallet deduction before submitting.
+            </p>
+            <dl className="mt-5 space-y-3 rounded-xl bg-[#0B132B] p-4 text-sm">
+              <div className="flex justify-between gap-4">
+                <dt className="text-slate-400">Payout amount</dt>
+                <dd className="font-semibold text-white">{Number(amount || 0).toFixed(2)} ETB</dd>
+              </div>
+              <div className="flex justify-between gap-4">
+                <dt className="text-slate-400">Platform fee ({withdrawalPolicy.platformFeePercent}%)</dt>
+                <dd className="font-semibold text-white">
+                  {(Number(amount || 0) * withdrawalPolicy.platformFeePercent / 100).toFixed(2)} ETB
+                </dd>
+              </div>
+              <div className="flex justify-between gap-4 border-t border-slate-700 pt-3">
+                <dt className="font-semibold text-slate-300">Total wallet deduction</dt>
+                <dd className="font-bold text-emerald-300">
+                  {(Number(amount || 0) * (1 + withdrawalPolicy.platformFeePercent / 100)).toFixed(2)} ETB
+                </dd>
+              </div>
+            </dl>
+            {errorMsg && <p className="mt-3 text-sm text-red-300">{errorMsg}</p>}
+            <div className="mt-5 flex justify-end gap-3">
+              <button
+                type="button"
+                disabled={loading}
+                onClick={() => setIsWithdrawConfirmOpen(false)}
+                className="rounded-xl border border-slate-600 px-4 py-2 text-sm text-slate-300"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={loading}
+                onClick={confirmWithdrawal}
+                className="rounded-xl bg-[#00A86B] px-4 py-2 text-sm font-bold text-white disabled:opacity-60"
+              >
+                {loading ? "Submitting..." : "Confirm request"}
+              </button>
             </div>
           </div>
         </div>

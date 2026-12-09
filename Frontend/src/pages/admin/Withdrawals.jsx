@@ -5,17 +5,27 @@ import {
   TrendingUp,
   CreditCard,
   Clock,
+  AlertTriangle,
+  X,
 } from "lucide-react";
 
 export default function Withdrawals() {
   const [requests, setRequests] = useState([]);
+  const [financeOperators, setFinanceOperators] = useState([]);
+  const [operatorSelections, setOperatorSelections] = useState({});
   const [error, setError] = useState("");
+  const [completionRequest, setCompletionRequest] = useState(null);
+  const [verificationNote, setVerificationNote] = useState("");
+  const [evidenceChecked, setEvidenceChecked] = useState(false);
+  const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     const loadRequests = async () => {
       try {
         const response = await API.get("/admin/withdrawals");
         setRequests(response.data);
+        const { data } = await API.get("/admin/agents");
+        setFinanceOperators(data.financeOperators || []);
       } catch (err) {
         setError(err.response?.data?.message || "Unable to load withdrawals.");
       }
@@ -24,28 +34,78 @@ export default function Withdrawals() {
     loadRequests();
   }, []);
 
-  const handleUpdateStatus = async (id, status) => {
-    const paymentReference =
-      status === "Completed"
-        ? window.prompt("Enter the payment reference or transfer ID:")
-        : undefined;
-    if (status === "Completed" && !paymentReference?.trim()) return;
-
+  const handleUpdateStatus = async (id, status, extra = {}) => {
+    setError("");
     try {
       const response = await API.patch(`/admin/withdrawals/${id}`, {
         status,
-        paymentReference,
+        ...extra,
       });
       const updated = response.data.withdrawal || response.data;
       setRequests((currentRequests) =>
         currentRequests.map((request) =>
           (request._id || request.id) === id
-            ? { ...request, status: updated.status }
+            ? { ...request, ...updated }
             : request,
         ),
       );
+      return true;
     } catch (err) {
       setError(err.response?.data?.message || "Unable to update withdrawal.");
+      return false;
+    }
+  };
+
+  const completePayout = async (event) => {
+    event.preventDefault();
+    if (!completionRequest || !verificationNote.trim() || !evidenceChecked) return;
+    setSaving(true);
+    const updated = await handleUpdateStatus(completionRequest._id || completionRequest.id, "Completed", {
+      verificationNote: verificationNote.trim(),
+      evidenceChecked,
+    });
+    if (updated) {
+      setCompletionRequest(null);
+      setVerificationNote("");
+      setEvidenceChecked(false);
+    }
+    setSaving(false);
+  };
+
+  const rejectFailedPayout = async () => {
+    if (!completionRequest || !verificationNote.trim() || !evidenceChecked) return;
+    setSaving(true);
+    const updated = await handleUpdateStatus(
+      completionRequest._id || completionRequest.id,
+      "Rejected",
+      { verificationNote: verificationNote.trim(), evidenceChecked },
+    );
+    if (updated) {
+      setCompletionRequest(null);
+      setVerificationNote("");
+      setEvidenceChecked(false);
+    }
+    setSaving(false);
+  };
+
+  const assignOperator = async (item) => {
+    const payoutOperatorId = operatorSelections[item._id || item.id];
+    if (!payoutOperatorId) {
+      setError("Choose a finance operator before starting the payout.");
+      return;
+    }
+    await handleUpdateStatus(item._id || item.id, "Processing", { payoutOperatorId });
+  };
+
+  const openPayoutReview = async (item) => {
+    setError("");
+    try {
+      const { data } = await API.get(`/admin/withdrawals/${item._id || item.id}/payout-evidence`);
+      setCompletionRequest({ ...item, ...data });
+      setVerificationNote("");
+      setEvidenceChecked(false);
+    } catch (err) {
+      setError(err.response?.data?.message || "Unable to load payout evidence.");
     }
   };
 
@@ -86,9 +146,11 @@ export default function Withdrawals() {
                 <tr className="border-b border-slate-700/60 text-slate-400 text-xs uppercase tracking-wider">
                   <th className="py-3 px-4 font-semibold">User</th>
                   <th className="py-3 px-4 font-semibold">Amount</th>
+                  <th className="py-3 px-4 font-semibold">Fee / Deduction</th>
                   <th className="py-3 px-4 font-semibold">Method & Account</th>
                   <th className="py-3 px-4 font-semibold">Account Owner</th>
                   <th className="py-3 px-4 font-semibold">Status</th>
+                  <th className="py-3 px-4 font-semibold">Risk</th>
                   <th className="py-3 px-4 font-semibold">Date</th>
                   <th className="py-3 px-4 font-semibold text-right">
                     Actions
@@ -108,7 +170,14 @@ export default function Withdrawals() {
                       </span>
                     </td>
                     <td className="py-4 px-4 font-bold text-[#00A86B]">
-                      {item.amount}
+                      {Number(item.amount).toFixed(2)} ETB
+                      <span className="block text-xs font-normal text-slate-400">payout</span>
+                    </td>
+                    <td className="py-4 px-4 text-slate-300">
+                      <span>{Number(item.feeAmount || 0).toFixed(2)} ETB fee</span>
+                      <span className="block text-xs text-slate-400">
+                        {(Number(item.amount) + Number(item.feeAmount || 0)).toFixed(2)} ETB deducted
+                      </span>
                     </td>
                     <td className="py-4 px-4">
                       <div className="flex items-center text-slate-300">
@@ -129,43 +198,65 @@ export default function Withdrawals() {
                             ? "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20"
                             : item.status === "Rejected"
                               ? "bg-red-500/10 text-red-400 border border-red-500/20"
+                              : item.status === "Awaiting Verification"
+                                ? "bg-sky-500/10 text-sky-300 border border-sky-500/20"
                               : "bg-amber-500/10 text-amber-400 border border-amber-500/20"
                         }`}
                       >
                         {item.status}
                       </span>
                     </td>
+                    <td className="py-4 px-4 text-xs text-amber-300">
+                      {item.riskFlags?.length ? item.riskFlags.join(", ") : "—"}
+                    </td>
                     <td className="py-4 px-4 text-slate-400 text-xs">
                       {new Date(item.createdAt).toLocaleDateString()}
                     </td>
-                    <td className="py-4 px-4 text-right space-x-2">
-                      {item.status === "Pending" && (
-                        <>
-                          <button
-                            onClick={() =>
-                              handleUpdateStatus(item._id || item.id, "Completed")
-                            }
-                            className="bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 px-3 py-1.5 rounded-xl text-xs font-semibold border border-emerald-500/30 transition cursor-pointer"
+                    <td className="min-w-[220px] py-4 px-4 text-right">
+                      {(item.status === "Pending" || item.status === "Processing") && !item.payoutSubmittedAt && (
+                        <div className="space-y-2">
+                          <select
+                            value={operatorSelections[item._id || item.id] ?? item.payoutOperatorId?._id ?? ""}
+                            onChange={(event) => setOperatorSelections((current) => ({ ...current, [item._id || item.id]: event.target.value }))}
+                            aria-label={`Payout operator for ${item.userId?.name || "withdrawal"}`}
+                            className="w-full rounded-lg border border-slate-600 bg-[#0B132B] px-2 py-2 text-xs text-white"
                           >
-                            Approve
+                            <option value="">Select finance operator</option>
+                            {financeOperators.map((operator) => (
+                              <option key={operator._id} value={operator._id}>{operator.name} · {operator.phone}</option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            onClick={() => assignOperator(item)}
+                            disabled={!financeOperators.length}
+                            className="w-full rounded-xl border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-xs font-semibold text-sky-300 disabled:opacity-40"
+                          >
+                            {item.status === "Pending" ? "Assign & start payout" : "Assign / reassign"}
                           </button>
                           <button
+                            type="button"
                             onClick={() => handleUpdateStatus(item._id || item.id, "Rejected")}
-                            className="bg-red-500/10 hover:bg-red-500/20 text-red-400 px-3 py-1.5 rounded-xl text-xs font-semibold border border-red-500/30 transition cursor-pointer"
+                            className="w-full rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs font-semibold text-red-400"
                           >
-                            Reject
+                            Reject & refund
                           </button>
-                        </>
+                        </div>
                       )}
-                      {item.status !== "Pending" && (
-                        <span className="text-slate-500 text-xs italic">
-                          {item.status === "Completed"
-                            ? item.paymentReference
-                              ? `Paid: ${item.paymentReference}`
-                              : "Completed"
-                            : "Rejected"}
-                        </span>
+                      {item.status === "Processing" && item.payoutOperatorId && !item.payoutSubmittedAt && (
+                        <p className="text-xs text-slate-400">Assigned to {item.payoutOperatorId.name}. Waiting for transfer evidence.</p>
                       )}
+                      {item.status === "Awaiting Verification" && (
+                        <button
+                          type="button"
+                          onClick={() => openPayoutReview(item)}
+                          className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs font-semibold text-emerald-300"
+                        >
+                          Review payout evidence
+                        </button>
+                      )}
+                      {item.status === "Completed" && <span className="text-xs italic text-emerald-300">Verified paid · {item.paymentReference || "Reference recorded"}</span>}
+                      {item.status === "Rejected" && <span className="text-xs italic text-slate-500">Rejected and refunded</span>}
                     </td>
                   </tr>
                 ))}
@@ -180,6 +271,95 @@ export default function Withdrawals() {
         )}
       </div>
       </main>
+      {completionRequest && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+          <form
+            onSubmit={completePayout}
+            className="w-full max-w-lg space-y-4 rounded-2xl border border-slate-700 bg-[#1C2541] p-6 shadow-2xl"
+          >
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <h2 className="text-xl font-bold text-white">Review payout evidence</h2>
+                <p className="mt-1 text-sm text-slate-400">
+                  Check the operator's proof against the official account before confirming the payout.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCompletionRequest(null)}
+                className="rounded-lg p-2 text-slate-400 hover:bg-slate-800"
+                aria-label="Close payout form"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <div className="rounded-xl bg-[#0B132B] p-4 text-sm">
+              <p className="text-slate-300">
+                Payout: <strong className="text-white">{Number(completionRequest.amount).toFixed(2)} ETB</strong>
+              </p>
+              <p className="mt-1 text-slate-400">
+                Wallet deduction: {(Number(completionRequest.amount) + Number(completionRequest.feeAmount || 0)).toFixed(2)} ETB
+                (fee {Number(completionRequest.feeAmount || 0).toFixed(2)} ETB)
+              </p>
+              <p className="mt-2 text-slate-300">Transfer reference: <strong className="font-mono text-white">{completionRequest.paymentReference}</strong></p>
+              <p className="mt-1 text-xs text-slate-400">Submitted by {completionRequest.payoutSubmittedBy?.name || "Finance operator"} · {completionRequest.payoutSubmittedBy?.phone || ""}</p>
+              {completionRequest.payoutEvidence && (
+                <a href={completionRequest.payoutEvidence} target="_blank" rel="noreferrer" className="mt-3 inline-block text-emerald-300 underline">
+                  Open operator payout evidence
+                </a>
+              )}
+              {completionRequest.riskFlags?.length > 0 && (
+                <p className="mt-3 flex items-center gap-2 text-amber-300">
+                  <AlertTriangle className="h-4 w-4" />
+                  Risk flags: {completionRequest.riskFlags.join(", ")}
+                </p>
+              )}
+            </div>
+            <label className="block text-sm text-slate-300">
+              Verification note
+              <textarea
+                required
+                maxLength={500}
+                rows={3}
+                value={verificationNote}
+                onChange={(event) => setVerificationNote(event.target.value)}
+                placeholder="Record the official account transfer status and reference checked"
+                className="mt-1 w-full rounded-xl border border-slate-700 bg-[#0B132B] px-4 py-3 text-white"
+              />
+            </label>
+            <label className="flex items-start gap-2 text-sm text-slate-300">
+              <input type="checkbox" checked={evidenceChecked} onChange={(event) => setEvidenceChecked(event.target.checked)} />
+              I checked the evidence against the official account and confirmed the outcome.
+            </label>
+            {error && <p className="text-sm text-red-300">{error}</p>}
+            <div className="flex justify-end gap-3 pt-2">
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => setCompletionRequest(null)}
+                className="rounded-xl border border-slate-600 px-4 py-2 text-sm text-slate-300"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={saving || !verificationNote.trim() || !evidenceChecked}
+                onClick={rejectFailedPayout}
+                className="rounded-xl bg-red-500/15 px-4 py-2 text-sm font-bold text-red-300 disabled:opacity-60"
+              >
+                {saving ? "Saving…" : "Confirm failed & refund"}
+              </button>
+              <button
+                type="submit"
+                disabled={saving || !verificationNote.trim() || !evidenceChecked}
+                className="rounded-xl bg-emerald-600 px-4 py-2 text-sm font-bold text-white disabled:opacity-60"
+              >
+                {saving ? "Verifying…" : "Verify paid"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </>
   );
 }

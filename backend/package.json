@@ -3,6 +3,7 @@
   "private": true,
   "type": "commonjs",
   "scripts": {
+    "start": "node server.js",
     "seed:demo": "node scripts/seed-demo-users.js"
   },
   "dependencies": {
@@ -13,8 +14,6 @@
     "express-rate-limit": "^6.11.2",
     "jsonwebtoken": "^9.0.3",
     "mongoose": "^9.12.1",
-    "pg": "^8.13.1",
-    "pg-hstore": "^2.3.4",
-    "sequelize": "^6.37.3"
+    "node-cron": "^4.6.0"
   }
 }
