@@ -3,6 +3,7 @@ const crypto = require("node:crypto");
 const router = express.Router();
 const Task = require("../models/Task");
 const TaskSubmission = require("../models/TaskSubmission");
+const UserPlan = require("../models/UserPlan");
 const authMiddleware = require("../middleware/authMiddleware");
 const withMongoTransaction = require("../utils/withMongoTransaction");
 
@@ -131,6 +132,32 @@ router.get("/", authMiddleware, async (req, res) => {
 router.post("/:id/start", authMiddleware, async (req, res) => {
   try {
     const result = await withMongoTransaction(async (session) => {
+      const now = new Date();
+      await UserPlan.updateMany(
+        {
+          userId: req.user.userId,
+          status: "Active",
+          $or: [
+            { endDate: { $lt: now } },
+            { $expr: { $gte: ["$totalEarnedMinor", "$totalCapMinor"] } },
+          ],
+        },
+        { $set: { status: "Completed", completedAt: now } },
+        { session },
+      );
+      const activePlan = await UserPlan.findOne({
+        userId: req.user.userId,
+        status: "Active",
+        startDate: { $lte: now },
+        endDate: { $gte: now },
+        $expr: { $lt: ["$totalEarnedMinor", "$totalCapMinor"] },
+      }).session(session);
+      if (!activePlan) {
+        const error = new Error("Buy an active task plan before starting tasks.");
+        error.statusCode = 409;
+        throw error;
+      }
+
       const currentSubmission = await TaskSubmission.findOne({
         userId: req.user.userId,
         taskId: req.params.id,
@@ -141,7 +168,7 @@ router.post("/:id/start", authMiddleware, async (req, res) => {
       }
 
       const task = await Task.findOneAndUpdate(
-        availableTaskFilter(req.params.id, new Date()),
+        availableTaskFilter(req.params.id, now),
         { $inc: { reservedCount: 1 } },
         { new: true, session },
       );
@@ -153,7 +180,6 @@ router.post("/:id/start", authMiddleware, async (req, res) => {
         error.statusCode = foundTask ? 409 : 404;
         throw error;
       }
-      const now = new Date();
       const [submission] = await TaskSubmission.create([{
         userId: req.user.userId,
         taskId: task._id,
@@ -161,6 +187,7 @@ router.post("/:id/start", authMiddleware, async (req, res) => {
         activeTaskKey: activeTaskKey(req.user.userId, task._id),
         taskSnapshot: taskSnapshot(task),
         rewardSnapshot: task.reward,
+        userPlanId: activePlan._id,
         startedAt: now,
         reviewHistory: [{ status: "In Progress", reason: "Task started.", createdAt: now }],
       }], { session });
@@ -184,7 +211,7 @@ router.get("/submissions/mine", authMiddleware, async (req, res) => {
   try {
     const submissions = await TaskSubmission.find({ userId: req.user.userId })
       .sort({ createdAt: -1 })
-      .select("taskId taskSnapshot rewardSnapshot status startedAt createdAt rejectionReason appealText appealAt appealCount reviewHistory checkedChecklist");
+      .select("taskId taskSnapshot rewardSnapshot status startedAt createdAt rejectionReason appealText appealAt appealCount reviewHistory checkedChecklist creditedRewardMinor planEarningReason");
     res.json(submissions);
   } catch (error) {
     console.error("Task submissions history error:", error);
@@ -324,8 +351,34 @@ router.post("/submit", authMiddleware, async (req, res) => {
         return { submission: current, expired: false, existing: false };
       }
 
+      const now = new Date();
+      await UserPlan.updateMany(
+        {
+          userId,
+          status: "Active",
+          $or: [
+            { endDate: { $lt: now } },
+            { $expr: { $gte: ["$totalEarnedMinor", "$totalCapMinor"] } },
+          ],
+        },
+        { $set: { status: "Completed", completedAt: now } },
+        { session },
+      );
+      const activePlan = await UserPlan.findOne({
+        userId,
+        status: "Active",
+        startDate: { $lte: now },
+        endDate: { $gte: now },
+        $expr: { $lt: ["$totalEarnedMinor", "$totalCapMinor"] },
+      }).session(session);
+      if (!activePlan) {
+        const error = new Error("Buy an active task plan before submitting task proof.");
+        error.statusCode = 409;
+        throw error;
+      }
+
       const task = await Task.findOneAndUpdate(
-        availableTaskFilter(taskId, new Date()),
+        availableTaskFilter(taskId, now),
         { $inc: { reservedCount: 1 } },
         { new: true, session },
       );
@@ -377,6 +430,7 @@ router.post("/submit", authMiddleware, async (req, res) => {
         activeTaskKey: activeTaskKey(userId, task._id),
         taskSnapshot: taskSnapshot(task),
         rewardSnapshot: task.reward,
+        userPlanId: activePlan._id,
       }], { session });
       return { submission: created, expired: false, existing: false };
     });

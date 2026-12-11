@@ -99,7 +99,17 @@ export default function MyTasks() {
                       </div>
                       <div className="flex items-center gap-2 rounded-xl bg-emerald-50 px-4 py-3 text-emerald-900 md:self-start">
                         <Award className="h-5 w-5" />
-                        <span className="font-bold">{Number(submission.rewardSnapshot ?? task.reward ?? 0).toFixed(2)} ETB</span>
+                        <span>
+                          <span className="block text-xs text-emerald-700">Task reward</span>
+                          <strong>{Number(submission.rewardSnapshot ?? task.reward ?? 0).toFixed(2)} ETB</strong>
+                          {submission.status === "Approved" && submission.planEarningReason && Number.isFinite(submission.creditedRewardMinor) && (
+                            <span className="mt-1 block text-xs font-semibold">
+                              Credited: {(Number(submission.creditedRewardMinor) / 100).toFixed(2)} ETB
+                              {submission.planEarningReason && submission.planEarningReason !== "paid" &&
+                                ` · ${submission.planEarningReason.replace(/_/g, " ")}`}
+                            </span>
+                          )}
+                        </span>
                       </div>
                     </div>
                     {submission.status === "In Progress" && (

@@ -1,5 +1,6 @@
 const express = require('express');
 const cors = require('cors');
+const helmet = require('helmet');
 const path = require('path');
 const mongoose = require('mongoose');
 require('dotenv').config({ path: path.join(__dirname, '.env') });
@@ -17,9 +18,18 @@ const AgentSettlement = require('./models/AgentSettlement');
 const DepositRequest = require('./models/DepositRequest');
 const User = require('./models/User');
 const WithdrawalRequest = require('./models/WithdrawalRequest');
+const UserPlan = require('./models/UserPlan');
+const PaymentReservation = require('./models/PaymentReservation');
+const { agentReservationJob } = require('./cron/processAgentReservations');
 
 const app = express();
 
+const trustProxyHops = Number(process.env.TRUST_PROXY_HOPS || 0);
+if (!Number.isSafeInteger(trustProxyHops) || trustProxyHops < 0) {
+  throw new Error('TRUST_PROXY_HOPS must be a non-negative integer.');
+}
+app.set('trust proxy', trustProxyHops);
+app.use(helmet());
 app.use(express.json({ limit: '10mb' }));
 app.use(cors({
   origin: process.env.FRONTEND_URL || 'http://localhost:5173',
@@ -53,6 +63,29 @@ app.get('/', (req, res) => {
   res.json({ message: 'Earning Platform Backend is running successfully!' });
 });
 
+app.use((_req, res) => {
+  res.status(404).json({ message: 'Not found.' });
+});
+
+app.use((error, req, res, next) => {
+  if (res.headersSent) return next(error);
+  console.error('Unhandled API error:', {
+    method: req.method,
+    path: req.path,
+    name: error.name,
+    status: error.status,
+  });
+  const status = Number.isInteger(error.status) && error.status >= 400 && error.status < 500
+    ? error.status
+    : 500;
+  const message = status === 413
+    ? 'Request body is too large.'
+    : status < 500
+      ? 'Invalid request.'
+      : 'Internal server error.';
+  res.status(status).json({ message });
+});
+
 const PORT = process.env.PORT || 5000;
 const MONGO_URI = process.env.MONGO_URI || 'mongodb://localhost:27017/earning_platform';
 
@@ -76,6 +109,8 @@ mongoose
       DepositRequest.init(),
       User.init(),
       WithdrawalRequest.init(),
+      UserPlan.init(),
+      PaymentReservation.init(),
     ]);
     if (isInvestmentReturnsEnabled()) {
       processInvestmentReturns.start();
@@ -83,6 +118,8 @@ mongoose
     } else {
       console.log('Investment returns cron job is paused by configuration');
     }
+    agentReservationJob.start();
+    console.log('Agent reservation expiry job started');
     app.listen(PORT, () => {
       console.log(`Server is running on port ${PORT} 🚀`);
     });

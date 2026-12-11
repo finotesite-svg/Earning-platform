@@ -2,19 +2,18 @@ const express = require('express');
 const router = express.Router();
 const Product = require('../models/Product');
 const Investment = require('../models/Investment');
+const UserPlan = require('../models/UserPlan');
 const User = require('../models/User');
+const Referral = require('../models/Referral');
 const LedgerEntry = require('../models/LedgerEntry');
-const PaymentEvent = require('../models/PaymentEvent');
 const Notification = require('../models/Notification');
 const SystemSetting = require('../models/SystemSetting');
 const AuditLog = require('../models/AuditLog');
-const {
-  creditInvestmentReferralCommissions,
-} = require('../services/investmentReferralCommissions');
 const withMongoTransaction = require('../utils/withMongoTransaction');
 const authMiddleware = require('../middleware/authMiddleware');
 const adminMiddleware = require('../middleware/adminMiddleware');
-const { isInvestmentPurchasesEnabled } = require('../config/investmentCyclePolicy');
+const { isTaskPlanPurchasesEnabled } = require('../config/investmentCyclePolicy');
+const { getDayKey, toMinorUnits } = require('../utils/taskPlanPolicy');
 
 const MAX_PRODUCT_IMAGE_BYTES = 1024 * 1024;
 const MAX_DUE_DILIGENCE_FILE_BYTES = 2 * 1024 * 1024;
@@ -23,9 +22,93 @@ const calculateConfiguredCycleCredits = (dailyReturn, cycleDays) =>
   Number(dailyReturn || 0) * Number(cycleDays || 0);
 const productResponse = (product) => {
   const result = product.toObject ? product.toObject() : product;
+  const taskPlanPriceMinor = Number(result.taskPlanPriceMinor || 0);
+  const referralBonusType = result.referralBonusType || 'none';
   return {
     ...result,
+    price: taskPlanPriceMinor ? taskPlanPriceMinor / 100 : result.price,
+    taskPlanPrice: taskPlanPriceMinor / 100,
+    dailyTaskCap: Number(result.dailyTaskCapMinor || 0) / 100,
+    totalCap: Number(result.totalCapMinor || 0) / 100,
+    referralBonusValue: referralBonusType === 'percent'
+      ? Number(result.referralBonusRateBps || 0) / 100
+      : Number(result.referralBonusFixedMinor || 0) / 100,
     totalRevenue: calculateConfiguredCycleCredits(result.dailyReturn, result.cycleDays),
+  };
+};
+
+const normalizeTaskPlanConfig = (input, current = {}) => {
+  const priceInput = input.price !== undefined
+    ? input.price
+    : Number(current.taskPlanPriceMinor ?? toMinorUnits(current.price) ?? 0) / 100;
+  const dailyCapInput = input.dailyTaskCap !== undefined
+    ? input.dailyTaskCap
+    : Number(current.dailyTaskCapMinor || 0) / 100;
+  const durationInput = input.durationDays !== undefined
+    ? input.durationDays
+    : current.durationDays;
+  const totalCapInput = input.totalCap !== undefined
+    ? input.totalCap
+    : current.totalCapIsDerived
+      ? ''
+      : Number(current.totalCapMinor || 0) / 100;
+  const totalCapIsDerived =
+    totalCapInput === '' || totalCapInput === null || totalCapInput === undefined;
+  const priceMinor = toMinorUnits(priceInput);
+  const dailyTaskCapMinor = toMinorUnits(dailyCapInput);
+  const durationDays = Number(durationInput);
+  const totalCapMinor = totalCapIsDerived
+    ? dailyTaskCapMinor * durationDays
+    : toMinorUnits(totalCapInput);
+  const maxTasksInput = input.maxTasksPerDay !== undefined
+    ? input.maxTasksPerDay
+    : current.maxTasksPerDay;
+  const maxTasksPerDay = maxTasksInput === '' || maxTasksInput === null || maxTasksInput === undefined
+    ? null
+    : Number(maxTasksInput);
+  const rewardMultiplier = Number(input.rewardMultiplier ?? current.rewardMultiplier ?? 1);
+  const referralBonusType = input.referralBonusType ?? current.referralBonusType ?? 'none';
+  const existingReferralValue = referralBonusType === 'percent'
+    ? Number(current.referralBonusRateBps || 0) / 100
+    : Number(current.referralBonusFixedMinor || 0) / 100;
+  const referralBonusValue = Number(input.referralBonusValue ?? existingReferralValue);
+  const referralBonusRateBps = referralBonusType === 'percent'
+    ? Math.round(referralBonusValue * 100)
+    : 0;
+  const referralBonusFixedMinor = referralBonusType === 'fixed'
+    ? toMinorUnits(referralBonusValue)
+    : 0;
+
+  if (
+    !Number.isSafeInteger(priceMinor) || priceMinor <= 0 ||
+    !Number.isSafeInteger(dailyTaskCapMinor) || dailyTaskCapMinor <= 0 ||
+    !Number.isSafeInteger(durationDays) || durationDays <= 0 ||
+    !Number.isSafeInteger(totalCapMinor) || totalCapMinor < dailyTaskCapMinor ||
+    maxTasksPerDay !== null &&
+      (!Number.isSafeInteger(maxTasksPerDay) || maxTasksPerDay <= 0) ||
+    !Number.isFinite(rewardMultiplier) || rewardMultiplier <= 0 ||
+    !['none', 'percent', 'fixed'].includes(referralBonusType) ||
+    !Number.isFinite(referralBonusValue) || referralBonusValue < 0 ||
+    referralBonusType === 'percent' &&
+      (referralBonusValue > 100 || !Number.isSafeInteger(referralBonusRateBps)) ||
+    referralBonusType === 'fixed' &&
+      (!Number.isSafeInteger(referralBonusFixedMinor) || referralBonusFixedMinor < 0)
+  ) {
+    return null;
+  }
+  return {
+    price: priceMinor / 100,
+    taskPlanPriceMinor: priceMinor,
+    dailyTaskCapMinor,
+    totalCapMinor,
+    totalCapIsDerived,
+    durationDays,
+    maxTasksPerDay,
+    rewardMultiplier,
+    referralBonusType,
+    referralBonusRateBps,
+    referralBonusFixedMinor,
+    taskPlanEnabled: true,
   };
 };
 
@@ -78,14 +161,14 @@ const isValidProductImage = (value) => {
 // USER ROUTES
 
 router.get('/status', (_req, res) => {
-  res.json({ purchasesEnabled: isInvestmentPurchasesEnabled() });
+  res.json({ purchasesEnabled: isTaskPlanPurchasesEnabled() });
 });
 
 // Get all active products
 router.get('/', async (req, res) => {
   try {
     const { category, search } = req.query;
-    const filter = { isActive: true };
+    const filter = { isActive: true, taskPlanEnabled: true };
     
     if (category && category !== 'all') {
       filter.category = category;
@@ -109,7 +192,11 @@ router.get('/', async (req, res) => {
 // Get single product details
 router.get('/:id', async (req, res) => {
   try {
-    const product = await Product.findOne({ _id: req.params.id, isActive: true });
+    const product = await Product.findOne({
+      _id: req.params.id,
+      isActive: true,
+      taskPlanEnabled: true,
+    });
     if (!product) {
       return res.status(404).json({ message: 'Product not found.' });
     }
@@ -120,170 +207,244 @@ router.get('/:id', async (req, res) => {
   }
 });
 
-// Purchase investment product (requires auth)
-router.post('/:id/invest', authMiddleware, async (req, res) => {
-  if (!isInvestmentPurchasesEnabled()) {
-    return res.status(503).json({
-      message: 'Investment cycle purchases are paused pending validation of their underlying activity and terms.',
-    });
-  }
+router.post('/:id/invest', authMiddleware, (_req, res) => {
+  res.status(410).json({
+    message: 'Investment-cycle purchases are retired. Purchase a task plan instead; existing investments are unaffected.',
+  });
+});
 
+router.post('/:id/buy-plan', authMiddleware, async (req, res) => {
+  const idempotencyKey = req.get('Idempotency-Key');
+  if (!idempotencyKey || idempotencyKey.length > 128) {
+    return res.status(400).json({ message: 'A valid Idempotency-Key header is required.' });
+  }
   try {
-    const idempotencyKey = req.get('Idempotency-Key');
-    if (!idempotencyKey || idempotencyKey.length > 128) {
-      return res.status(400).json({ message: 'A valid Idempotency-Key header is required.' });
+    const previousPlan = await UserPlan.findOne({
+      userId: req.user.userId,
+      idempotencyKey,
+    });
+    if (previousPlan) {
+      return res.status(200).json({ message: 'Existing task plan purchase returned.', plan: previousPlan });
     }
-    
-    const investment = await withMongoTransaction(async (session) => {
-      const previousInvestment = await Investment.findOne({
+    if (!isTaskPlanPurchasesEnabled()) {
+      return res.status(503).json({ message: 'Task plan purchases are paused by configuration.' });
+    }
+
+    const now = new Date();
+    const plan = await withMongoTransaction(async (session) => {
+      const previous = await UserPlan.findOne({
         userId: req.user.userId,
         idempotencyKey,
       }).session(session);
-      if (previousInvestment) {
-        return previousInvestment;
+      if (previous) return previous;
+
+      await UserPlan.updateMany(
+        { userId: req.user.userId, status: 'Active', endDate: { $lt: now } },
+        { $set: { status: 'Completed', completedAt: now } },
+        { session },
+      );
+      await UserPlan.updateMany(
+        {
+          userId: req.user.userId,
+          status: 'Active',
+          $expr: { $gte: ['$totalEarnedMinor', '$totalCapMinor'] },
+        },
+        { $set: { status: 'Completed', completedAt: now } },
+        { session },
+      );
+      const activePlan = await UserPlan.findOne({
+        userId: req.user.userId,
+        status: 'Active',
+        startDate: { $lte: now },
+        endDate: { $gte: now },
+      }).session(session);
+      if (activePlan) {
+        const error = new Error('Complete your current task plan before buying another one.');
+        error.statusCode = 409;
+        throw error;
       }
 
-      const product = await Product.findOne({ 
-        _id: req.params.id, 
-        isActive: true 
+      const product = await Product.findOne({
+        _id: req.params.id,
+        isActive: true,
+        taskPlanEnabled: true,
       }).session(session);
-      
       if (!product) {
-        const error = new Error('Product not found or no longer available.');
+        const error = new Error('Task plan not found or no longer available.');
         error.statusCode = 404;
         throw error;
       }
-      
-      // Check stock
       if (product.stock !== null && product.stock <= 0) {
-        const error = new Error('Product is out of stock.');
+        const error = new Error('Task plan is out of stock.');
         error.statusCode = 400;
         throw error;
       }
-      
+
+      const priceMinor = Number(product.taskPlanPriceMinor);
+      if (!Number.isSafeInteger(priceMinor) || priceMinor <= 0) {
+        const error = new Error('This task plan is not configured for purchases.');
+        error.statusCode = 409;
+        throw error;
+      }
       const user = await User.findById(req.user.userId).session(session);
       if (!user) {
         const error = new Error('User not found.');
         error.statusCode = 404;
         throw error;
       }
-      
-      // Check if user has sufficient balance
-      if (user.balance < product.price) {
-        const error = new Error(`Insufficient balance. You need ${product.price} ETB but have ${user.balance.toFixed(2)} ETB.`);
+      const price = priceMinor / 100;
+      if (Number(user.balance) < price) {
+        const error = new Error(`Insufficient balance. You need ${price.toFixed(2)} ETB but have ${Number(user.balance).toFixed(2)} ETB.`);
         error.statusCode = 400;
         throw error;
       }
-      
-      // Check minimum recharge balance requirement (if any)
+
       if (product.minimumRechargeBalance > 0) {
         const totalDeposits = await LedgerEntry.aggregate([
           { $match: { userId: user._id, type: 'deposit' } },
-          { $group: { _id: null, total: { $sum: '$amount' } } }
+          { $group: { _id: null, total: { $sum: '$amount' } } },
         ]).session(session);
-        
-        const verifiedRecharge = totalDeposits.length > 0 ? totalDeposits[0].total : 0;
-        
+        const verifiedRecharge = totalDeposits.length ? totalDeposits[0].total : 0;
         if (verifiedRecharge < product.minimumRechargeBalance) {
-          const error = new Error(`This product requires a minimum verified recharge balance of ${product.minimumRechargeBalance} ETB. Your current verified balance is ${verifiedRecharge.toFixed(2)} ETB.`);
+          const error = new Error(`This plan requires verified deposits of at least ${product.minimumRechargeBalance} ETB.`);
           error.statusCode = 400;
           throw error;
         }
       }
-      
-      // Deduct investment amount from user balance
-      user.balance -= product.price;
+
+      user.balance = Number((Number(user.balance) - price).toFixed(2));
       await user.save({ session });
-      
-      // Decrease product stock (if tracked)
       if (product.stock !== null) {
         product.stock -= 1;
         await product.save({ session });
       }
-      
-      // Calculate completion date
-      const completesAt = new Date();
-      completesAt.setDate(completesAt.getDate() + product.cycleDays);
-      
-      // Create investment record
-      let investment;
-      [investment] = await Investment.create([{
+
+      const endDate = new Date(now.getTime() + product.durationDays * 24 * 60 * 60 * 1000);
+      if (!Number.isFinite(endDate.getTime())) {
+        const error = new Error('Task plan duration is invalid.');
+        error.statusCode = 400;
+        throw error;
+      }
+      const settings = await SystemSetting.findOne({ key: 'platform' }).session(session);
+      const dayTimezone = settings?.taskPlanDayTimezone || 'Africa/Addis_Ababa';
+      const [createdPlan] = await UserPlan.create([{
         userId: user._id,
         productId: product._id,
-        idempotencyKey,
         productName: product.name,
         productImage: product.image,
-        investmentAmount: product.price,
-        dailyReturn: product.dailyReturn,
-        cycleDays: product.cycleDays,
-        totalRevenue: calculateConfiguredCycleCredits(product.dailyReturn, product.cycleDays),
-        completesAt,
-        status: 'Active'
-      }], { session });
-      
-      // Create ledger entry for investment purchase
-      await LedgerEntry.create([{
-        userId: user._id,
-        type: 'investment_purchase',
-        amount: -product.price,
-        transactionKey: `investment-purchase:${investment._id}`,
-        reference: { 
-          investmentId: investment._id,
-          productId: product._id,
-          productName: product.name
-        }
-      }], { session });
-      
-      // Create payment event
-      await PaymentEvent.create([{
-        userId: user._id,
-        type: 'investment_purchase',
-        relatedModel: 'Investment',
-        relatedId: investment._id,
-        amount: product.price,
-        status: 'completed',
-        reference: { productName: product.name }
+        idempotencyKey,
+        priceMinor,
+        durationDays: product.durationDays,
+        dailyTaskCapMinor: product.dailyTaskCapMinor,
+        totalCapMinor: product.totalCapMinor,
+        totalCapIsDerived: product.totalCapIsDerived,
+        maxTasksPerDay: product.maxTasksPerDay,
+        rewardMultiplier: product.rewardMultiplier,
+        referralBonusType: product.referralBonusType,
+        referralBonusRateBps: product.referralBonusRateBps,
+        referralBonusFixedMinor: product.referralBonusFixedMinor,
+        startDate: now,
+        endDate,
+        todayDate: getDayKey(now, dayTimezone),
       }], { session });
 
-      const platformSettings = await SystemSetting.findOne({ key: 'platform' })
-        .session(session);
-      await creditInvestmentReferralCommissions({
-        purchaser: user,
-        investment,
-        purchaseAmount: product.price,
-        platformSettings,
-        session,
-      });
-      
-      // Create notification
+      await LedgerEntry.create([{
+        userId: user._id,
+        type: 'task_plan_purchase',
+        amount: -price,
+        transactionKey: `task-plan-purchase:${createdPlan._id}`,
+        reference: {
+          userPlanId: createdPlan._id,
+          productId: product._id,
+          productName: product.name,
+          priceMinor,
+        },
+      }], { session });
+
+      if (user.referredBy && product.referralBonusType !== 'none') {
+        const referral = await Referral.findOne({
+          referrerId: user.referredBy,
+          referredUserId: user._id,
+          status: 'Active',
+        }).session(session);
+        const referrer = referral
+          ? await User.findOne({
+            _id: user.referredBy,
+            role: 'user',
+            isActive: true,
+          }).session(session)
+          : null;
+        const bonusMinor = product.referralBonusType === 'percent'
+          ? Math.floor((priceMinor * Number(product.referralBonusRateBps || 0)) / 10000)
+          : Number(product.referralBonusFixedMinor || 0);
+        if (referrer && Number.isSafeInteger(bonusMinor) && bonusMinor > 0) {
+          const bonus = bonusMinor / 100;
+          referrer.balance = Number((Number(referrer.balance || 0) + bonus).toFixed(2));
+          await referrer.save({ session });
+          await LedgerEntry.create([{
+            userId: referrer._id,
+            type: 'referral_bonus',
+            amount: bonus,
+            transactionKey: `task-plan-referral:${createdPlan._id}`,
+            reference: {
+              source: 'task_plan_purchase',
+              userPlanId: createdPlan._id,
+              productId: product._id,
+              productName: product.name,
+              purchaserId: user._id,
+              bonusType: product.referralBonusType,
+              bonusRateBps: product.referralBonusRateBps,
+              bonusMinor,
+            },
+          }], { session });
+          await Notification.create([{
+            userId: referrer._id,
+            title: 'Direct referral task-plan bonus',
+            message: `${bonus.toFixed(2)} ETB was credited after your direct referral purchased ${product.name}.`,
+          }], { session });
+        }
+      }
+
       await Notification.create([{
         userId: user._id,
-        title: 'Investment Successful',
-        message: `Your cycle purchase for ${product.name} was recorded. Review your investment history for credits actually posted.`
+        title: 'Task plan activated',
+        message: `${product.name} is active. Earnings depend on completing tasks and admin approval; no daily amount is credited automatically.`,
       }], { session });
-      return investment;
+      await AuditLog.create([{
+        actorId: user._id,
+        action: 'task_plan_purchase',
+        targetType: 'UserPlan',
+        targetId: createdPlan._id,
+        details: { productId: product._id, priceMinor },
+      }], { session });
+      return createdPlan;
     });
-    
+
     res.status(201).json({
-      message: 'Investment cycle purchased. Review your investment history for credits actually posted.',
-      investment
+      message: 'Task plan purchased. Complete tasks and submit proof to earn approved rewards.',
+      plan,
     });
   } catch (error) {
-    console.error('Investment purchase error:', error);
+    console.error('Task plan purchase error:', error);
     if (error.code === 11000) {
-      const investment = await Investment.findOne({
+      const existing = await UserPlan.findOne({
         userId: req.user.userId,
-        idempotencyKey: req.get('Idempotency-Key'),
+        idempotencyKey,
       });
-      if (investment) {
-        return res.status(200).json({
-          message: 'Existing investment returned.',
-          investment,
-        });
+      if (existing) {
+        return res.status(200).json({ message: 'Existing task plan purchase returned.', plan: existing });
+      }
+      const active = await UserPlan.findOne({
+        userId: req.user.userId,
+        status: 'Active',
+        endDate: { $gte: new Date() },
+      });
+      if (active) {
+        return res.status(409).json({ message: 'Complete your current task plan before buying another one.' });
       }
     }
-    res.status(error.statusCode || 500).json({ 
-      message: error.message || 'Unable to complete investment.' 
+    res.status(error.statusCode || 500).json({
+      message: error.statusCode ? error.message : 'Unable to purchase the task plan.',
     });
   }
 });
@@ -324,13 +485,74 @@ router.get('/user/my-investments', authMiddleware, async (req, res) => {
   }
 });
 
+router.get('/user/my-plans', authMiddleware, async (req, res) => {
+  try {
+    const now = new Date();
+    const userId = req.user.userId;
+    await UserPlan.updateMany(
+      {
+        userId,
+        status: 'Active',
+        $or: [
+          { endDate: { $lt: now } },
+          { $expr: { $gte: ['$totalEarnedMinor', '$totalCapMinor'] } },
+        ],
+      },
+      { $set: { status: 'Completed', completedAt: now } },
+    );
+    const { status = 'all' } = req.query;
+    const filter = { userId };
+    if (status === 'active') filter.status = 'Active';
+    if (status === 'completed') filter.status = 'Completed';
+    const [plans, settings] = await Promise.all([
+      UserPlan.find(filter).sort({ startDate: -1 }),
+      SystemSetting.findOne({ key: 'platform' }).select('taskPlanDayTimezone'),
+    ]);
+    const dayTimezone = settings?.taskPlanDayTimezone || 'Africa/Addis_Ababa';
+    const todayDate = getDayKey(now, dayTimezone);
+    const planResponses = plans.map((plan) => {
+      const currentTodayEarnedMinor =
+        plan.todayDate === todayDate ? plan.todayEarnedMinor : 0;
+      const currentTodayTaskCount =
+        plan.todayDate === todayDate ? plan.todayTaskCount : 0;
+      return {
+        ...plan.toObject(),
+        todayDate,
+        todayEarnedMinor: currentTodayEarnedMinor,
+        todayTaskCount: currentTodayTaskCount,
+        todayRemainingMinor: Math.max(0, plan.dailyTaskCapMinor - currentTodayEarnedMinor),
+        totalRemainingMinor: Math.max(0, plan.totalCapMinor - plan.totalEarnedMinor),
+      };
+    });
+    const activePlan = planResponses.find((plan) =>
+      plan.status === 'Active' &&
+      plan.startDate <= now &&
+      plan.endDate >= now &&
+      plan.totalRemainingMinor > 0,
+    ) || null;
+    res.json({
+      plans: planResponses,
+      activePlan,
+      dayTimezone,
+      stats: {
+        activeCount: planResponses.filter((plan) => plan.status === 'Active').length,
+        completedCount: planResponses.filter((plan) => plan.status === 'Completed').length,
+        totalTaskEarnedMinor: planResponses.reduce((total, plan) => total + plan.totalEarnedMinor, 0),
+      },
+    });
+  } catch (error) {
+    console.error('Task plan list error:', error);
+    res.status(500).json({ message: 'Unable to load your task plans.' });
+  }
+});
+
 // ADMIN ROUTES
 
 // Create product (admin only)
 router.post('/admin/products', authMiddleware, adminMiddleware, async (req, res) => {
   try {
     const { 
-      name, description, image, price, dailyReturn, cycleDays, 
+      name, description, image, dailyReturn, cycleDays,
       minimumRechargeBalance, category, stock, businessActivity = '',
       businessEvidenceUrl = '', termsUrl = '', termsReviewed = false,
     } = req.body;
@@ -345,23 +567,28 @@ router.post('/admin/products', authMiddleware, adminMiddleware, async (req, res)
     ) {
       return res.status(400).json({ message: 'Name and description are required; provide a valid HTTPS image URL or PNG, JPEG, or WebP image up to 1 MB.' });
     }
-    
-    const numericPrice = Number(price);
-    const numericDailyReturn = Number(dailyReturn);
-    const numericCycleDays = Number(cycleDays);
+    const taskPlanConfig = normalizeTaskPlanConfig(req.body);
+    if (!taskPlanConfig) {
+      return res.status(400).json({
+        message: 'Provide a valid price, daily task cap, duration, total cap, task limit, reward multiplier, and direct referral bonus.',
+      });
+    }
+
+    const numericDailyReturn = dailyReturn === undefined || dailyReturn === ''
+      ? 0
+      : Number(dailyReturn);
+    const numericCycleDays = cycleDays === undefined || cycleDays === ''
+      ? taskPlanConfig.durationDays
+      : Number(cycleDays);
     const numericStock = stock === null || stock === '' || stock === undefined
       ? null
       : Number(stock);
-    if (!Number.isFinite(numericPrice) || numericPrice <= 0) {
-      return res.status(400).json({ message: 'Price must be a positive number.' });
-    }
-    
-    if (!Number.isFinite(numericDailyReturn) || numericDailyReturn <= 0) {
-      return res.status(400).json({ message: 'Daily return must be a positive number.' });
+    if (!Number.isFinite(numericDailyReturn) || numericDailyReturn < 0) {
+      return res.status(400).json({ message: 'Legacy daily return must be zero or a positive number.' });
     }
     
     if (!Number.isInteger(numericCycleDays) || numericCycleDays <= 0) {
-      return res.status(400).json({ message: 'Cycle days must be a positive integer.' });
+      return res.status(400).json({ message: 'Duration must be a positive integer.' });
     }
     if (
       typeof businessActivity !== 'string' ||
@@ -386,13 +613,13 @@ router.post('/admin/products', authMiddleware, adminMiddleware, async (req, res)
       isValidDueDiligenceResource(termsUrl) &&
       termsReviewed,
     );
-    const totalRevenue = numericDailyReturn * numericCycleDays;
+    const totalRevenue = calculateConfiguredCycleCredits(numericDailyReturn, numericCycleDays);
     
     const product = await Product.create({
       name: name.trim(),
       description: description.trim(),
       image: image.trim(),
-      price: numericPrice,
+      ...taskPlanConfig,
       dailyReturn: numericDailyReturn,
       cycleDays: numericCycleDays,
       totalRevenue,
@@ -409,13 +636,24 @@ router.post('/admin/products', authMiddleware, adminMiddleware, async (req, res)
     });
     await AuditLog.create({
       adminId: req.user.userId,
-      action: 'investment_product_create',
+      action: 'task_plan_create',
       targetType: 'Product',
       targetId: product._id,
       details: {
         name: product.name,
         isActive: product.isActive,
         termsReviewed: dueDiligenceComplete,
+        taskPlan: {
+          priceMinor: product.taskPlanPriceMinor,
+          dailyTaskCapMinor: product.dailyTaskCapMinor,
+          totalCapMinor: product.totalCapMinor,
+          durationDays: product.durationDays,
+          maxTasksPerDay: product.maxTasksPerDay,
+          rewardMultiplier: product.rewardMultiplier,
+          referralBonusType: product.referralBonusType,
+          referralBonusRateBps: product.referralBonusRateBps,
+          referralBonusFixedMinor: product.referralBonusFixedMinor,
+        },
       },
     });
     res.status(201).json({ message: 'Product created successfully.', product });
@@ -497,6 +735,14 @@ router.patch('/admin/products/:id', authMiddleware, adminMiddleware, async (req,
     ) {
       return res.status(400).json({ message: 'Business activity and evidence details are invalid.' });
     }
+
+    const taskPlanConfig = normalizeTaskPlanConfig(req.body, currentProduct.toObject());
+    if (!taskPlanConfig) {
+      return res.status(400).json({
+        message: 'Provide a valid price, daily task cap, duration, total cap, task limit, reward multiplier, and direct referral bonus.',
+      });
+    }
+    Object.assign(updates, taskPlanConfig);
     
     // Recalculate totalRevenue if daily return or cycle days changed
     const newDailyReturn = updates.dailyReturn !== undefined ? updates.dailyReturn : currentProduct.dailyReturn;
@@ -512,10 +758,27 @@ router.patch('/admin/products/:id', authMiddleware, adminMiddleware, async (req,
       'dailyReturn',
       'cycleDays',
       'minimumRechargeBalance',
+      'taskPlanPriceMinor',
+      'dailyTaskCapMinor',
+      'totalCapMinor',
+      'totalCapIsDerived',
+      'durationDays',
+      'maxTasksPerDay',
+      'rewardMultiplier',
+      'referralBonusType',
+      'referralBonusRateBps',
+      'referralBonusFixedMinor',
     ];
-    const financialTermsChanged = financialTermFields.some((field) =>
-      updates[field] !== undefined && Number(updates[field]) !== Number(currentProduct[field]),
-    );
+    const financialTermsChanged = financialTermFields.some((field) => {
+      const currentValue = currentProduct[field];
+      const nextValue = updates[field];
+      if (currentValue === undefined || currentValue === null) {
+        return nextValue !== undefined && nextValue !== null;
+      }
+      return typeof currentValue === 'number' && typeof nextValue === 'number'
+        ? currentValue !== nextValue
+        : currentValue !== nextValue;
+    });
     const reviewInvalidated = diligenceChanged || financialTermsChanged;
     const nextProduct = {
       ...currentProduct.toObject(),
@@ -561,6 +824,16 @@ router.patch('/admin/products/:id', authMiddleware, adminMiddleware, async (req,
       'cycleDays',
       'totalRevenue',
       'minimumRechargeBalance',
+      'taskPlanPriceMinor',
+      'dailyTaskCapMinor',
+      'totalCapMinor',
+      'totalCapIsDerived',
+      'durationDays',
+      'maxTasksPerDay',
+      'rewardMultiplier',
+      'referralBonusType',
+      'referralBonusRateBps',
+      'referralBonusFixedMinor',
       'isActive',
     ];
     const changes = auditedFields.reduce((result, field) => {
@@ -571,7 +844,7 @@ router.patch('/admin/products/:id', authMiddleware, adminMiddleware, async (req,
     }, {});
     await AuditLog.create({
       adminId: req.user.userId,
-      action: 'investment_product_update',
+      action: 'task_plan_update',
       targetType: 'Product',
       targetId: product._id,
       details: {

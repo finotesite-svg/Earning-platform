@@ -25,9 +25,11 @@ export default function AgentDashboard() {
   const isSupportAgent = user?.role === "support_agent";
   const [tickets, setTickets] = useState([]);
   const [deposits, setDeposits] = useState([]);
+  const [depositPagination, setDepositPagination] = useState({ page: 1, limit: 50, total: 0, pages: 1 });
   const [settlements, setSettlements] = useState([]);
   const [withdrawals, setWithdrawals] = useState([]);
   const [collectionAccount, setCollectionAccount] = useState(null);
+  const [agentCapacity, setAgentCapacity] = useState(null);
   const [accountForm, setAccountForm] = useState({ method: "bank", accountNumber: "", accountName: "" });
   const [ticketReplies, setTicketReplies] = useState({});
   const [collectionForms, setCollectionForms] = useState({});
@@ -43,17 +45,32 @@ export default function AgentDashboard() {
     setError("");
     try {
       if (isSupportAgent) {
-        const [ticketResponse, depositResponse, settlementResponse, accountResponse] = await Promise.all([
+        const [ticketResponse, depositResponse, settlementResponse, accountResponse, capacityResponse] = await Promise.all([
           API.get("/agent/support/tickets"),
-          API.get("/agent/deposits"),
+          API.get(`/agent/deposits?page=${depositPagination.page}&limit=${depositPagination.limit}`),
           API.get("/agent/settlements"),
           API.get("/agent/collection-account"),
+          API.get("/agent/capacity"),
         ]);
         setTickets(ticketResponse.data || []);
-        setDeposits(depositResponse.data || []);
+        setDeposits(depositResponse.data.deposits || []);
+        setDepositPagination(depositResponse.data.pagination || {
+          page: 1,
+          limit: 50,
+          total: 0,
+          pages: 1,
+        });
         setSettlements(settlementResponse.data || []);
         const account = accountResponse.data;
         setCollectionAccount(account);
+        const capacity = capacityResponse.data;
+        const oldestDueAtMs = capacity.oldestDueAt
+          ? new Date(capacity.oldestDueAt).getTime()
+          : null;
+        setAgentCapacity({
+          ...capacity,
+          oldestTimeLeftMs: oldestDueAtMs === null ? null : oldestDueAtMs - Date.now(),
+        });
         if (account) {
           setAccountForm({
             method: account.method || "bank",
@@ -70,7 +87,7 @@ export default function AgentDashboard() {
     } finally {
       setLoading(false);
     }
-  }, [isSupportAgent]);
+  }, [depositPagination.limit, depositPagination.page, isSupportAgent]);
 
   useEffect(() => {
     load();
@@ -81,6 +98,23 @@ export default function AgentDashboard() {
     [deposits, selectedDepositIds],
   );
   const settlementTotal = selectedDeposits.reduce((sum, deposit) => sum + Number(deposit.amount || 0), 0);
+  const profile = agentCapacity?.profile || {};
+  const holdingLimitMinor = Number(profile.maxUnsettledAmountMinor || 0);
+  const reservedMinor = Number(profile.pendingAmountMinor || 0);
+  const unsettledMinor = Number(profile.unsettledAmountMinor || 0);
+  const heldMinor = reservedMinor + unsettledMinor;
+  const holdingPercent = holdingLimitMinor > 0
+    ? Math.min(100, Math.round(heldMinor / holdingLimitMinor * 100))
+    : 0;
+  const oldestDueAt = agentCapacity?.oldestDueAt
+    ? new Date(agentCapacity.oldestDueAt)
+    : null;
+  const timeLeftMs = agentCapacity?.oldestTimeLeftMs ?? null;
+  const oldestTimeLeft = timeLeftMs === null
+    ? "No unsettled collection deadlines"
+    : timeLeftMs <= 0
+      ? "Overdue"
+      : `${Math.floor(timeLeftMs / 3_600_000)}h ${Math.floor((timeLeftMs % 3_600_000) / 60_000)}m`;
 
   const saveCollectionAccount = async (event) => {
     event.preventDefault();
@@ -199,7 +233,7 @@ export default function AgentDashboard() {
       <main className="min-h-screen space-y-6 bg-[#f2f8f4] px-4 py-8 text-slate-900 md:ml-64 md:px-8">
         <header className="flex flex-wrap items-start justify-between gap-4">
           <div>
-            <p className="text-xs font-bold uppercase tracking-widest text-emerald-800">SILK ROAD / Staff workspace</p>
+            <p className="text-xs font-bold uppercase tracking-widest text-emerald-800">Staff management</p>
             <h1 className="mt-2 text-3xl font-extrabold">{isSupportAgent ? "Support & collections" : "Assigned payouts"}</h1>
             <p className="mt-2 text-sm text-slate-600">
               {isSupportAgent
@@ -226,6 +260,25 @@ export default function AgentDashboard() {
           <p className="rounded-2xl bg-white p-5 text-slate-500">Loading assigned work…</p>
         ) : isSupportAgent ? (
           <>
+            <section className="rounded-2xl border border-slate-100 bg-white p-5 shadow-sm">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="font-bold">Collection holding limit</h2>
+                <span className="text-sm font-semibold capitalize text-slate-600">{profile.status || "limited"} · {profile.trustLevel || "new"}</span>
+              </div>
+              <div className="mt-3 h-3 overflow-hidden rounded-full bg-slate-100" role="progressbar" aria-valuenow={holdingPercent} aria-valuemin={0} aria-valuemax={100} aria-label="Agent holding capacity">
+                <div className={`h-full rounded-full ${holdingPercent >= 90 ? "bg-rose-500" : "bg-emerald-600"}`} style={{ width: `${holdingPercent}%` }} />
+              </div>
+              <div className="mt-2 flex flex-wrap justify-between gap-2 text-xs text-slate-500">
+                <span>Reserved: {(reservedMinor / 100).toFixed(2)} ETB</span>
+                <span>Unsettled: {(unsettledMinor / 100).toFixed(2)} ETB</span>
+                <span>Limit: {(holdingLimitMinor / 100).toFixed(2)} ETB</span>
+              </div>
+              <p className="mt-3 text-sm text-slate-600">
+                Oldest collection: {oldestDueAt
+                  ? `${oldestDueAt.toLocaleString()} · ${oldestTimeLeft === "Overdue" ? oldestTimeLeft : `${oldestTimeLeft} remaining`}`
+                  : oldestTimeLeft}
+              </p>
+            </section>
             <section className="rounded-2xl border border-slate-100 bg-white p-5 shadow-sm">
               <div className="flex flex-wrap items-start justify-between gap-4">
                 <div>
@@ -288,7 +341,7 @@ export default function AgentDashboard() {
             </section>
 
             <section className="space-y-4">
-              <h2 className="text-xl font-bold">Assigned deposit collections ({deposits.length})</h2>
+              <h2 className="text-xl font-bold">Assigned deposit collections ({depositPagination.total})</h2>
               {deposits.map((deposit) => {
                 const form = collectionForms[deposit._id] || {};
                 return (
@@ -302,7 +355,7 @@ export default function AgentDashboard() {
                       </div>
                       <div className="text-right">
                         <p className="text-lg font-extrabold text-emerald-800">{Number(deposit.amount).toFixed(2)} ETB</p>
-                        {deposit.paymentEvidence && <a className="text-xs text-emerald-800 underline" href={deposit.paymentEvidence} target="_blank" rel="noreferrer">Open customer receipt</a>}
+                        <a className="text-xs text-emerald-800 underline" href={`${API.defaults.baseURL}/agent/deposits/${deposit._id}/evidence/payment`} target="_blank" rel="noreferrer">Open customer receipt</a>
                       </div>
                     </div>
                     {deposit.collectionStatus === "Awaiting Collection" ? (
@@ -326,13 +379,40 @@ export default function AgentDashboard() {
                     ) : (
                       <p className="rounded-lg bg-emerald-50 p-3 text-sm text-emerald-900">
                         Collected reference: {deposit.collectionReference || "—"} · {deposit.settlementId?.status || "Not yet settled"}
-                        {deposit.collectionEvidence && <a className="ml-2 underline" href={deposit.collectionEvidence} target="_blank" rel="noreferrer">Open agent evidence</a>}
+                        <a className="ml-2 underline" href={`${API.defaults.baseURL}/agent/deposits/${deposit._id}/evidence/collection`} target="_blank" rel="noreferrer">Open agent evidence</a>
                       </p>
                     )}
                   </article>
                 );
               })}
               {!deposits.length && <p className="rounded-2xl bg-white p-5 text-sm text-slate-500">No deposit orders are assigned to you.</p>}
+              {depositPagination.pages > 1 && (
+                <div className="flex items-center justify-between rounded-xl bg-white p-3 text-sm">
+                  <button
+                    type="button"
+                    disabled={depositPagination.page <= 1 || loading}
+                    onClick={() => {
+                      setSelectedDepositIds([]);
+                      setDepositPagination((current) => ({ ...current, page: current.page - 1 }));
+                    }}
+                    className="rounded-lg border border-slate-200 px-3 py-2 font-semibold disabled:opacity-50"
+                  >
+                    Previous
+                  </button>
+                  <span>Page {depositPagination.page} of {depositPagination.pages}</span>
+                  <button
+                    type="button"
+                    disabled={depositPagination.page >= depositPagination.pages || loading}
+                    onClick={() => {
+                      setSelectedDepositIds([]);
+                      setDepositPagination((current) => ({ ...current, page: current.page + 1 }));
+                    }}
+                    className="rounded-lg border border-slate-200 px-3 py-2 font-semibold disabled:opacity-50"
+                  >
+                    Next
+                  </button>
+                </div>
+              )}
             </section>
 
             <section className="space-y-4 rounded-2xl bg-white p-5 shadow-sm">

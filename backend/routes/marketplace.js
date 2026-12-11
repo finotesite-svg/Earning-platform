@@ -13,6 +13,8 @@ const AuditLog = require("../models/AuditLog");
 const authMiddleware = require("../middleware/authMiddleware");
 const adminMiddleware = require("../middleware/adminMiddleware");
 const withMongoTransaction = require("../utils/withMongoTransaction");
+const validateBody = require("../middleware/validateBody");
+const { financialSchemas } = require("../validation/requestSchemas");
 const { getVipSettings } = require("../services/vipMembership");
 
 router.use(authMiddleware);
@@ -251,7 +253,7 @@ router.post("/products/:id/reviews", async (req, res) => {
   }
 });
 
-router.post("/orders", async (req, res) => {
+router.post("/orders", validateBody(financialSchemas.storeOrder), async (req, res) => {
   const idempotencyKey = req.get("Idempotency-Key");
   if (!idempotencyKey || idempotencyKey.length > 128) {
     return res.status(400).json({ message: "A valid idempotency key is required." });

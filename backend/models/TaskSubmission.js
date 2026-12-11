@@ -26,6 +26,12 @@ const taskSubmissionSchema = new mongoose.Schema({
   activeTaskKey: { type: String, maxlength: 100 },
   taskSnapshot: { type: taskSnapshotSchema },
   rewardSnapshot: { type: Number, min: 0 },
+  userPlanId: { type: mongoose.Schema.Types.ObjectId, ref: 'UserPlan' },
+  creditedRewardMinor: { type: Number, default: 0, min: 0 },
+  planEarningReason: {
+    type: String,
+    enum: ['paid', 'daily_cap_reached', 'total_cap_reached', 'max_tasks_reached', 'plan_ended', 'missing_plan', 'zero_reward'],
+  },
   startedAt: { type: Date },
   rejectionReason: { type: String, trim: true, maxlength: 500 },
   appealText: { type: String, trim: true, maxlength: 1000 },

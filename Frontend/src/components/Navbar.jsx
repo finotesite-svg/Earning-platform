@@ -142,9 +142,9 @@ export default function Navbar() {
           className={`flex items-center gap-2.5 text-lg font-bold ${isStaff ? "text-white" : "text-emerald-950"}`}
         >
           <span className="flex h-9 w-9 items-center justify-center rounded-full border border-emerald-200 bg-emerald-50 font-extrabold text-emerald-800">
-            SR
+            Ep
           </span>
-          <span className="truncate">{isStaff ? "Earning Platform" : "SILK ROAD"}</span>
+          <span className="truncate">{isStaff ? "Earning Platform" : "Earning system"}</span>
         </Link>
         {!isStaff && (
           <div className="flex items-center gap-1">

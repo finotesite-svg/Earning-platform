@@ -7,7 +7,6 @@ function getVipSettings(settings) {
   return {
     enabled: vip.enabled === true && minimumSpend > 0,
     minimumSpend,
-    referralUpliftPercent: Number(vip.referralUpliftPercent || 0),
     taskUpliftPercent: Number(vip.taskUpliftPercent || 0),
     storeOrderCommissionPercent: Number(vip.storeOrderCommissionPercent || 0),
     investmentReturnUpliftPercent: Number(vip.investmentReturnUpliftPercent || 0),

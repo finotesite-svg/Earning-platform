@@ -19,7 +19,7 @@ const defaultSiteContent = {
   heroImageUrl: "",
   marketplaceEyebrow: "Marketplace",
   marketplaceTitle: "Shop physical products",
-  marketplaceDescription: "Browse the store catalog and track orders separately from cycle products.",
+  marketplaceDescription: "Browse the store catalog and manage task plans separately.",
 };
 
 export default function SystemSettings() {
@@ -28,19 +28,25 @@ export default function SystemSettings() {
   const [monthlyWithdrawalLimit, setMonthlyWithdrawalLimit] = useState("0");
   const [dailyBonus, setDailyBonus] = useState("50");
   const [platformFee, setPlatformFee] = useState("5");
+  const [taskPlanDayTimezone, setTaskPlanDayTimezone] = useState("Africa/Addis_Ababa");
+  const [agentAssignmentMode, setAgentAssignmentMode] = useState("user_picks");
+  const [reservationDurationMinutes, setReservationDurationMinutes] = useState("30");
+  const [agentSuspensionWarningThreshold, setAgentSuspensionWarningThreshold] = useState("");
+  const [agentMaxCustomersPerAgent, setAgentMaxCustomersPerAgent] = useState("");
+  const [agentRandomAuditPercentage, setAgentRandomAuditPercentage] = useState("0");
+  const [agentFeeType, setAgentFeeType] = useState("fixed");
+  const [agentFeeFixedEtb, setAgentFeeFixedEtb] = useState("0");
+  const [agentFeePercent, setAgentFeePercent] = useState("0");
+  const [agentTrustLimits, setAgentTrustLimits] = useState({
+    new: { maxUnsettledAmountEtb: "", settleWithinHours: "" },
+    standard: { maxUnsettledAmountEtb: "", settleWithinHours: "" },
+    trusted: { maxUnsettledAmountEtb: "", settleWithinHours: "" },
+  });
   const [rechargeAccounts, setRechargeAccounts] = useState([]);
   const [rechargeCommissionTiers, setRechargeCommissionTiers] = useState([]);
-  const [investmentReferralSettings, setInvestmentReferralSettings] = useState({
-    maxDepth: "4",
-    teamA: "0",
-    teamB: "0",
-    teamC: "0",
-    teamD: "0",
-  });
   const [vipSettings, setVipSettings] = useState({
     enabled: false,
     minimumSpend: "0",
-    referralUpliftPercent: "0",
     taskUpliftPercent: "0",
     storeOrderCommissionPercent: "0",
     investmentReturnUpliftPercent: "0",
@@ -59,19 +65,41 @@ export default function SystemSettings() {
         setMonthlyWithdrawalLimit(String(data.monthlyWithdrawalLimit ?? 0));
         setDailyBonus(String(data.dailyBonus));
         setPlatformFee(String(data.platformFee));
+        setTaskPlanDayTimezone(data.taskPlanDayTimezone || "Africa/Addis_Ababa");
+        setAgentAssignmentMode(data.agentAssignmentMode || "user_picks");
+        setReservationDurationMinutes(String(data.reservationDurationMinutes ?? 30));
+        setAgentSuspensionWarningThreshold(
+          data.agentSuspensionWarningThreshold
+            ? String(data.agentSuspensionWarningThreshold)
+            : "",
+        );
+        setAgentMaxCustomersPerAgent(
+          data.agentMaxCustomersPerAgent
+            ? String(data.agentMaxCustomersPerAgent)
+            : "",
+        );
+        setAgentRandomAuditPercentage(String(data.agentRandomAuditPercentage ?? 0));
+        setAgentFeeType(data.agentFeeType || "fixed");
+        setAgentFeeFixedEtb(String((data.agentFeeValueMinor ?? 0) / 100));
+        setAgentFeePercent(String((data.agentFeeRateBasisPoints ?? 0) / 100));
+        setAgentTrustLimits(Object.fromEntries(
+          ["new", "standard", "trusted"].map((level) => {
+            const configured = data.agentTrustLimits?.[level] || {};
+            return [level, {
+              maxUnsettledAmountEtb: configured.maxUnsettledAmountMinor
+                ? String(configured.maxUnsettledAmountMinor / 100)
+                : "",
+              settleWithinHours: configured.settleWithinHours
+                ? String(configured.settleWithinHours)
+                : "",
+            }];
+          }),
+        ));
         setRechargeAccounts(data.rechargeAccounts || []);
         setRechargeCommissionTiers(data.rechargeCommissionTiers || []);
-        setInvestmentReferralSettings({
-          maxDepth: String(data.investmentReferralSettings?.maxDepth ?? 4),
-          teamA: String(data.investmentReferralSettings?.teamA ?? 0),
-          teamB: String(data.investmentReferralSettings?.teamB ?? 0),
-          teamC: String(data.investmentReferralSettings?.teamC ?? 0),
-          teamD: String(data.investmentReferralSettings?.teamD ?? 0),
-        });
         setVipSettings({
           enabled: Boolean(data.vipSettings?.enabled),
           minimumSpend: String(data.vipSettings?.minimumSpend ?? 0),
-          referralUpliftPercent: String(data.vipSettings?.referralUpliftPercent ?? 0),
           taskUpliftPercent: String(data.vipSettings?.taskUpliftPercent ?? 0),
           storeOrderCommissionPercent: String(data.vipSettings?.storeOrderCommissionPercent ?? 0),
           investmentReturnUpliftPercent: String(data.vipSettings?.investmentReturnUpliftPercent ?? 0),
@@ -96,9 +124,29 @@ export default function SystemSettings() {
         monthlyWithdrawalLimit,
         dailyBonus,
         platformFee,
+        taskPlanDayTimezone,
+        agentAssignmentMode,
+        reservationDurationMinutes: Number(reservationDurationMinutes),
+        agentSuspensionWarningThreshold: agentSuspensionWarningThreshold
+          ? Number(agentSuspensionWarningThreshold)
+          : null,
+        agentMaxCustomersPerAgent: agentMaxCustomersPerAgent
+          ? Number(agentMaxCustomersPerAgent)
+          : null,
+        agentRandomAuditPercentage: Number(agentRandomAuditPercentage),
+        agentFeeType,
+        agentFeeValueMinor: Math.round(Number(agentFeeFixedEtb) * 100),
+        agentFeeRateBasisPoints: Math.round(Number(agentFeePercent) * 100),
+        agentTrustLimits: Object.fromEntries(
+          Object.entries(agentTrustLimits)
+            .filter(([, values]) => values.maxUnsettledAmountEtb && values.settleWithinHours)
+            .map(([level, values]) => [level, {
+              maxUnsettledAmountMinor: Math.round(Number(values.maxUnsettledAmountEtb) * 100),
+              settleWithinHours: Number(values.settleWithinHours),
+            }]),
+        ),
         rechargeAccounts,
         rechargeCommissionTiers,
-        investmentReferralSettings,
         vipSettings,
       });
       setSuccess("System settings updated successfully!");
@@ -219,7 +267,6 @@ export default function SystemSettings() {
           <div className="mt-4 grid gap-4 sm:grid-cols-2">
             {[
               ["minimumSpend", "Qualifying purchase threshold (ETB)"],
-              ["referralUpliftPercent", "Investment referral commission uplift (%)"],
               ["taskUpliftPercent", "Extra task reward (%)"],
               ["storeOrderCommissionPercent", "Completed store-order cashback (%)"],
               ["investmentReturnUpliftPercent", "Investment-cycle return uplift (%)"],
@@ -239,7 +286,7 @@ export default function SystemSettings() {
             ))}
           </div>
           <p className="mt-4 rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-sm text-amber-200">
-            VIP referral uplift applies to configured investment Team A–D commissions. Task uplift is added to task rewards. Store cashback is credited once when a verified order is completed and reversed if that order is refunded. Cycle-return uplifts increase scheduled credits; configure only against validated product terms and funding.
+            Task uplift is added to capped, approved task rewards. Store cashback is credited once when a verified order is completed and reversed if that order is refunded. Cycle-return uplifts apply only to legacy investment records; configure only against validated product terms and funding.
           </p>
           <div className="mt-5 flex justify-end">
             <button
@@ -258,7 +305,7 @@ export default function SystemSettings() {
           <div className="flex items-start justify-between gap-4">
             <div>
               <h2 className="text-lg font-bold text-white">Recharge bonuses</h2>
-              <p className="mt-1 text-sm text-slate-400">Set the wallet bonus rate for each recharge tier. Investment referral commissions are configured separately by team level.</p>
+              <p className="mt-1 text-sm text-slate-400">Set the wallet bonus rate for each recharge tier. Direct task-plan purchase bonuses are configured on each plan template.</p>
             </div>
             <button type="button" onClick={() => setRechargeCommissionTiers((current) => [...current, { amount: "", bonusRate: 0, isActive: true }])}
               className="inline-flex items-center gap-2 rounded-xl border border-emerald-500/30 px-3 py-2 text-sm font-semibold text-emerald-400 hover:bg-emerald-500/10">
@@ -293,46 +340,172 @@ export default function SystemSettings() {
 
         <section className="rounded-2xl border border-slate-700/50 bg-[#1C2541] p-6 md:p-8">
           <div className="mb-5">
-            <h2 className="text-lg font-bold text-white">Investment referral commissions</h2>
+            <h2 className="text-lg font-bold text-white">Agent collection capacity</h2>
             <p className="mt-1 text-sm text-slate-400">
-              Pay configured percentages of an investment product’s purchase price to its direct inviter (Team A) and successive uplines. Store merchandise purchases are excluded. No commission is paid beyond the selected depth.
+              Configure assignment and reservation policy, the overdue warning threshold, plus editable defaults for each trust level. A trust level or suspension policy without limits cannot be activated for collections.
             </p>
           </div>
           <div className="grid gap-4 sm:grid-cols-2">
             <label className="text-sm text-slate-300">
-              Maximum payable team depth (0 = disabled)
+              Agent assignment
               <select
-                value={investmentReferralSettings.maxDepth}
-                onChange={(event) => setInvestmentReferralSettings((current) => ({ ...current, maxDepth: event.target.value }))}
+                value={agentAssignmentMode}
+                onChange={(event) => setAgentAssignmentMode(event.target.value)}
                 className="mt-1 w-full rounded-lg border border-slate-700 bg-[#0B132B] px-3 py-2 text-white"
               >
-                {[0, 1, 2, 3, 4].map((depth) => <option key={depth} value={depth}>{depth}</option>)}
+                <option value="user_picks">Customer picks an available agent</option>
+                <option value="auto_assign">System assigns most available agent</option>
               </select>
             </label>
-            {[
-              ["teamA", "Team A — direct inviter (%)"],
-              ["teamB", "Team B — second level (%)"],
-              ["teamC", "Team C — third level (%)"],
-              ["teamD", "Team D — fourth level (%)"],
-            ].map(([field, label]) => (
-              <label key={field} className="text-sm text-slate-300">
-                {label}
+            <label className="text-sm text-slate-300">
+              Reservation duration (minutes)
+              <input
+                type="number"
+                min="1"
+                max="1440"
+                step="1"
+                required
+                value={reservationDurationMinutes}
+                onChange={(event) => setReservationDurationMinutes(event.target.value)}
+                className="mt-1 w-full rounded-lg border border-slate-700 bg-[#0B132B] px-3 py-2 text-white"
+              />
+            </label>
+            <label className="text-sm text-slate-300">
+              Overdue warnings before automatic suspension
+              <input
+                type="number"
+                min="1"
+                max="1000"
+                step="1"
+                value={agentSuspensionWarningThreshold}
+                onChange={(event) => setAgentSuspensionWarningThreshold(event.target.value)}
+                className="mt-1 w-full rounded-lg border border-slate-700 bg-[#0B132B] px-3 py-2 text-white"
+              />
+            </label>
+            <label className="text-sm text-slate-300">
+              Maximum assigned customers per agent
+              <input
+                type="number"
+                min="1"
+                step="1"
+                value={agentMaxCustomersPerAgent}
+                onChange={(event) => setAgentMaxCustomersPerAgent(event.target.value)}
+                className="mt-1 w-full rounded-lg border border-slate-700 bg-[#0B132B] px-3 py-2 text-white"
+              />
+            </label>
+            <label className="text-sm text-slate-300">
+              Random second-review percentage
+              <input
+                type="number"
+                min="0"
+                max="100"
+                step="1"
+                value={agentRandomAuditPercentage}
+                onChange={(event) => setAgentRandomAuditPercentage(event.target.value)}
+                className="mt-1 w-full rounded-lg border border-slate-700 bg-[#0B132B] px-3 py-2 text-white"
+              />
+              <span className="mt-1 block text-xs text-slate-500">
+                Percentage of agent collections selected for an additional administrator review after settlement verification.
+              </span>
+            </label>
+            <label className="text-sm text-slate-300">
+              Default agent fee type
+              <select
+                value={agentFeeType}
+                onChange={(event) => setAgentFeeType(event.target.value)}
+                className="mt-1 w-full rounded-lg border border-slate-700 bg-[#0B132B] px-3 py-2 text-white"
+              >
+                <option value="fixed">Fixed ETB per collection</option>
+                <option value="percent">Percent of collection</option>
+              </select>
+            </label>
+            {agentFeeType === "fixed" ? (
+              <label className="text-sm text-slate-300">
+                Default fixed fee (ETB per collection)
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={agentFeeFixedEtb}
+                  onChange={(event) => setAgentFeeFixedEtb(event.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-[#0B132B] px-3 py-2 text-white"
+                />
+              </label>
+            ) : (
+              <label className="text-sm text-slate-300">
+                Default percentage fee
                 <input
                   type="number"
                   min="0"
                   max="100"
                   step="0.01"
-                  value={investmentReferralSettings[field]}
-                  onChange={(event) => setInvestmentReferralSettings((current) => ({ ...current, [field]: event.target.value }))}
+                  value={agentFeePercent}
+                  onChange={(event) => setAgentFeePercent(event.target.value)}
                   className="mt-1 w-full rounded-lg border border-slate-700 bg-[#0B132B] px-3 py-2 text-white"
                 />
               </label>
+            )}
+          </div>
+          <div className="mt-5 grid gap-4 lg:grid-cols-3">
+            {["new", "standard", "trusted"].map((level) => (
+              <fieldset key={level} className="space-y-3 rounded-xl border border-slate-700 bg-[#0B132B] p-4">
+                <legend className="px-2 text-sm font-bold capitalize text-white">{level} trust defaults</legend>
+                <label className="block text-xs text-slate-400">
+                  Maximum unsettled amount (ETB)
+                  <input
+                    type="number"
+                    min="0.01"
+                    step="0.01"
+                    value={agentTrustLimits[level].maxUnsettledAmountEtb}
+                    onChange={(event) => setAgentTrustLimits((current) => ({
+                      ...current,
+                      [level]: { ...current[level], maxUnsettledAmountEtb: event.target.value },
+                    }))}
+                    className="mt-1 w-full rounded-lg border border-slate-700 bg-[#1C2541] px-3 py-2 text-sm text-white"
+                  />
+                </label>
+                <label className="block text-xs text-slate-400">
+                  Settle within (hours)
+                  <input
+                    type="number"
+                    min="1"
+                    max="720"
+                    step="1"
+                    value={agentTrustLimits[level].settleWithinHours}
+                    onChange={(event) => setAgentTrustLimits((current) => ({
+                      ...current,
+                      [level]: { ...current[level], settleWithinHours: event.target.value },
+                    }))}
+                    className="mt-1 w-full rounded-lg border border-slate-700 bg-[#1C2541] px-3 py-2 text-sm text-white"
+                  />
+                </label>
+              </fieldset>
             ))}
           </div>
-          <p className="mt-4 rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-sm text-amber-200">
-            The combined commission rates, including any enabled VIP referral uplift, cannot exceed 100% of an investment purchase. A rate of 0% pays nothing at that level.
-          </p>
-          <p className="mt-3 text-xs text-slate-400">Use “Save Settings” below to apply commission levels and the maximum depth.</p>
+          <p className="mt-4 text-xs text-slate-400">Save these settings with the existing Save Settings button. Limits are stored in minor units.</p>
+        </section>
+
+        <section className="rounded-2xl border border-slate-700/50 bg-[#1C2541] p-6 md:p-8">
+          <div className="mb-5">
+            <h2 className="text-lg font-bold text-white">Task-plan day boundary</h2>
+            <p className="mt-1 text-sm text-slate-400">
+              Daily task earnings caps reset at midnight in this IANA timezone. The default is Ethiopia time.
+              Direct referral bonuses are configured on each plan template, with no multi-level commission chain.
+            </p>
+          </div>
+          <label className="block max-w-xl text-sm text-slate-300">
+            IANA timezone
+            <input
+              type="text"
+              required
+              maxLength={64}
+              value={taskPlanDayTimezone}
+              onChange={(event) => setTaskPlanDayTimezone(event.target.value)}
+              placeholder="Africa/Addis_Ababa"
+              className="mt-1 w-full rounded-lg border border-slate-700 bg-[#0B132B] px-3 py-2 text-white"
+            />
+          </label>
+          <p className="mt-3 text-xs text-slate-400">Example: Africa/Addis_Ababa. Use “Save Settings” to apply changes.</p>
         </section>
 
         <div className="bg-[#1C2541] rounded-2xl p-6 md:p-8 border border-slate-700/50">

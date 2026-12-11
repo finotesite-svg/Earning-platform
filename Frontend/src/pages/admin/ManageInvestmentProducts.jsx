@@ -14,8 +14,13 @@ const emptyForm = {
   description: "",
   image: "",
   price: "",
-  dailyReturn: "",
-  cycleDays: "",
+  dailyTaskCap: "",
+  totalCap: "",
+  durationDays: "",
+  maxTasksPerDay: "",
+  rewardMultiplier: "1",
+  referralBonusType: "none",
+  referralBonusValue: "0",
   minimumRechargeBalance: "0",
   category: "general",
   businessActivity: "",
@@ -29,8 +34,13 @@ const diligenceFileTypes = ["application/pdf", "image/png", "image/jpeg", "image
 const maxDiligenceFileSize = 2 * 1024 * 1024;
 const reviewSensitiveFields = [
   "price",
-  "dailyReturn",
-  "cycleDays",
+  "dailyTaskCap",
+  "totalCap",
+  "durationDays",
+  "maxTasksPerDay",
+  "rewardMultiplier",
+  "referralBonusType",
+  "referralBonusValue",
   "minimumRechargeBalance",
   "businessActivity",
   "businessEvidenceUrl",
@@ -94,9 +104,18 @@ export default function ManageInvestmentProducts() {
       name: product.name || "",
       description: product.description || "",
       image: product.image || "",
-      price: String(product.price ?? ""),
-      dailyReturn: String(product.dailyReturn ?? ""),
-      cycleDays: String(product.cycleDays ?? ""),
+      price: String((product.taskPlanPriceMinor ?? Math.round(Number(product.price || 0) * 100)) / 100),
+      dailyTaskCap: String(Number(product.dailyTaskCapMinor || 0) / 100 || ""),
+      totalCap: product.totalCapIsDerived
+        ? ""
+        : String(Number(product.totalCapMinor || 0) / 100 || ""),
+      durationDays: String(product.durationDays ?? ""),
+      maxTasksPerDay: product.maxTasksPerDay == null ? "" : String(product.maxTasksPerDay),
+      rewardMultiplier: String(product.rewardMultiplier ?? 1),
+      referralBonusType: product.referralBonusType || "none",
+      referralBonusValue: String(product.referralBonusType === "percent"
+        ? Number(product.referralBonusRateBps || 0) / 100
+        : Number(product.referralBonusFixedMinor || 0) / 100),
       minimumRechargeBalance: String(product.minimumRechargeBalance ?? 0),
       category: product.category || "general",
       businessActivity: product.businessActivity || "",
@@ -147,8 +166,6 @@ export default function ManageInvestmentProducts() {
     const payload = {
       ...form,
       price: Number(form.price),
-      dailyReturn: Number(form.dailyReturn),
-      cycleDays: Number(form.cycleDays),
       minimumRechargeBalance: Number(form.minimumRechargeBalance || 0),
       isActive: form.isActive,
     };
@@ -160,8 +177,8 @@ export default function ManageInvestmentProducts() {
         ? current.map((product) => product._id === editingId ? data.product : product)
         : [data.product, ...current]);
       setNotice(data.product.isActive
-        ? "Investment product saved and active."
-        : "Product saved as inactive. Complete its review and explicitly activate it when ready.");
+        ? "Task plan saved and active."
+        : "Task plan saved as inactive. Complete its review and explicitly activate it when ready.");
       reset();
     } catch (requestError) {
       setError(requestError.response?.data?.message || "Unable to save product.");
@@ -192,6 +209,16 @@ export default function ManageInvestmentProducts() {
     if (productFilter === "unreviewed") return !product.termsReviewedAt;
     return true;
   });
+  const previewTotalCap = form.totalCap === ""
+    ? Number(form.dailyTaskCap || 0) * Number(form.durationDays || 0)
+    : Number(form.totalCap || 0);
+  const earningsMultiple = Number(form.price) > 0
+    ? previewTotalCap / Number(form.price)
+    : 0;
+  const invalidTotalCap =
+    Number(form.dailyTaskCap) > 0 &&
+    Number(form.durationDays) > 0 &&
+    previewTotalCap < Number(form.dailyTaskCap);
 
   return (
     <>
@@ -201,17 +228,17 @@ export default function ManageInvestmentProducts() {
         <header>
           <p className="text-xs font-bold uppercase tracking-widest text-emerald-800">Admin / Products</p>
           <h1 className="mt-2 flex items-center gap-2 text-3xl font-bold">
-            <Package className="h-7 w-7" />             Investment cycle management
+          <Package className="h-7 w-7" />             Task plan management
           </h1>
           <p className="mt-2 text-sm text-slate-600">
-            New cycles have unlimited stock; existing cycle limits remain in effect.
+            Configure the price, earning limits, duration, and direct referral bonus for new plan purchases.
           </p>
           <div className="mt-4 flex gap-3 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">
             <AlertTriangle className="h-5 w-5 shrink-0" />
             <p>
-              This area manages investment-style cycles only; it is separate from task rewards and goods or services.
-              Scheduled return figures are configured terms, not verified evidence of profit or a guaranteed outcome.
-              New products remain inactive until an admin records underlying activity, HTTPS evidence, and reviewed terms.
+              Task rewards are paid only after approval and are limited by the buyer's daily and total plan caps.
+              The listed maximum is a ceiling, not an automatic or guaranteed credit. New plans remain inactive until an admin records
+              underlying activity, HTTPS evidence, and reviewed terms.
             </p>
           </div>
         </header>
@@ -226,7 +253,7 @@ export default function ManageInvestmentProducts() {
           <form onSubmit={saveProduct} className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5">
             <h2 className="flex items-center gap-2 text-lg font-bold">
               {editingId ? <Pencil className="h-5 w-5" /> : <Plus className="h-5 w-5" />}
-              {editingId ? "Edit investment cycle" : "Create investment cycle"}
+              {editingId ? "Edit task plan template" : "Create task plan template"}
             </h2>
             <label className="block text-sm font-medium">
               Product name
@@ -273,18 +300,40 @@ export default function ManageInvestmentProducts() {
             </label>
             <div className="grid gap-3 sm:grid-cols-2">
               {[
-                ["price", "Purchase price (ETB / Birr)", "0.01", "0.01"],
-                ["dailyReturn", "Configured daily credit (ETB)", "0.01", "0.01"],
-                ["cycleDays", "Cycle duration (days)", "1", "1"],
+                ["price", "Purchase price (ETB)", "0.01", "0.01"],
+                ["dailyTaskCap", "Daily task earnings cap (ETB)", "0.01", "0.01"],
+                ["durationDays", "Plan duration (days)", "1", "1"],
+                ["totalCap", "Total task earnings cap (ETB; blank = daily cap × duration)", "0.01", "0.01"],
+                ["maxTasksPerDay", "Maximum approved tasks per day (optional)", "1", "1"],
+                ["rewardMultiplier", "Task reward multiplier", "0.01", "0.01"],
                 ["minimumRechargeBalance", "Minimum verified deposits (ETB)", "0", "0.01"],
               ].map(([field, label, min, step]) => (
                 <label key={field} className="block text-sm font-medium">
                   {label}
-                  <input type="number" min={min} step={step} required={field !== "stock"}
+                  <input type="number" min={min} step={step}
+                    required={!["totalCap", "maxTasksPerDay"].includes(field)}
                     value={form[field]} onChange={(event) => setField(field, event.target.value)}
                     className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2" />
                 </label>
               ))}
+              <label className="block text-sm font-medium">
+                Direct referral bonus
+                <select value={form.referralBonusType} onChange={(event) => setField("referralBonusType", event.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2">
+                  <option value="none">No bonus</option>
+                  <option value="percent">Percent of purchase</option>
+                  <option value="fixed">Fixed amount (ETB)</option>
+                </select>
+              </label>
+              {form.referralBonusType !== "none" && (
+                <label className="block text-sm font-medium">
+                  {form.referralBonusType === "percent" ? "Referral percentage" : "Referral amount (ETB)"}
+                  <input type="number" min="0" max={form.referralBonusType === "percent" ? "100" : undefined}
+                    step="0.01" required value={form.referralBonusValue}
+                    onChange={(event) => setField("referralBonusValue", event.target.value)}
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2" />
+                </label>
+              )}
               <label className="block text-sm font-medium">
                 Category
                 <input maxLength={60} value={form.category} onChange={(event) => setField("category", event.target.value)}
@@ -294,7 +343,7 @@ export default function ManageInvestmentProducts() {
             <section className="overflow-hidden rounded-xl border border-emerald-100 bg-[#f7fbf8]">
               <div className="border-b border-emerald-100 px-4 py-3">
                 <h3 className="text-sm font-bold text-emerald-950">Live customer preview</h3>
-                <p className="mt-1 text-xs text-slate-500">Updates as you edit the image, description, price, and duration.</p>
+                <p className="mt-1 text-xs text-slate-500">Updates as you edit the plan terms.</p>
               </div>
               <div className="flex gap-3 p-3">
                 {form.image && !imagePreviewFailed ? (
@@ -314,12 +363,26 @@ export default function ManageInvestmentProducts() {
                   <p className="mt-1 text-lg font-extrabold text-emerald-800">{money(form.price)}</p>
                   <p className="mt-1 line-clamp-2 text-xs text-slate-600">{form.description || "Product description preview"}</p>
                   <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-slate-600">
-                    <span>Daily: <strong>{money(form.dailyReturn)}</strong></span>
-                    <span>Duration: <strong>{Number(form.cycleDays || 0)} days</strong></span>
-                    <span>Total configured credits: <strong>{money(Number(form.dailyReturn || 0) * Number(form.cycleDays || 0))}</strong></span>
+                    <span>Daily task cap: <strong>{money(form.dailyTaskCap)}</strong></span>
+                    <span>Duration: <strong>{Number(form.durationDays || 0)} days</strong></span>
+                    <span>Maximum earnings: <strong>{money(previewTotalCap)}</strong></span>
                   </div>
                 </div>
               </div>
+              <p className="border-t border-emerald-100 px-4 py-3 text-xs font-semibold text-emerald-900">
+                Price {money(form.price)} → max earnings {money(previewTotalCap)} ({earningsMultiple.toFixed(1)}×)
+              </p>
+              {earningsMultiple > 2 && (
+                <p className="flex items-start gap-2 border-t border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900">
+                  <AlertTriangle className="h-4 w-4 shrink-0" />
+                  Maximum earnings exceed 2× the purchase price. Review funding and legal risk before activation.
+                </p>
+              )}
+              {invalidTotalCap && (
+                <p role="alert" className="border-t border-rose-200 bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-800">
+                  The total earnings cap cannot be lower than the daily task cap.
+                </p>
+              )}
             </section>
             <fieldset className="space-y-3 rounded-xl border border-slate-200 p-4">
               <legend className="px-1 text-sm font-bold">Underlying activity and terms</legend>
@@ -384,7 +447,7 @@ export default function ManageInvestmentProducts() {
               Activate product
             </label>
             <div className="flex gap-2">
-              <button disabled={saving} className="flex-1 rounded-xl bg-emerald-700 px-4 py-3 font-bold text-white disabled:opacity-60">
+              <button disabled={saving || invalidTotalCap} className="flex-1 rounded-xl bg-emerald-700 px-4 py-3 font-bold text-white disabled:opacity-60">
                 {saving ? "Saving…" : editingId ? "Save changes" : "Create product"}
               </button>
               {editingId && <button type="button" onClick={reset} className="rounded-xl border border-slate-300 px-4">Cancel</button>}
@@ -422,10 +485,10 @@ export default function ManageInvestmentProducts() {
                     <h3 className="font-bold">{product.name}</h3>
                     <p className="mt-1 text-xs text-slate-600 line-clamp-2">{product.description}</p>
                     <p className="mt-1 text-xs text-slate-500">
-                      {product.category} · {money(product.price)} · {product.cycleDays} days
+                      {product.category} · {money((product.taskPlanPriceMinor ?? 0) / 100 || product.price)} · {product.durationDays ?? product.cycleDays} days
                     </p>
                     <p className="mt-1 text-xs font-semibold text-emerald-800">
-                      Daily {money(product.dailyReturn)} · Total configured credits {money(product.totalRevenue)}
+                      Daily task cap {money((product.dailyTaskCapMinor || 0) / 100)} · Total cap {money((product.totalCapMinor || 0) / 100)}
                     </p>
                     <p className="mt-1 text-xs text-slate-600">
                       {product.termsReviewedAt ? `Terms reviewed ${new Date(product.termsReviewedAt).toLocaleDateString()}` : "Review required"}
@@ -445,7 +508,7 @@ export default function ManageInvestmentProducts() {
                 </div>
               </article>
             ))}
-            {!loading && !products.length && <p className="text-sm text-slate-500">No investment products exist.</p>}
+            {!loading && !products.length && <p className="text-sm text-slate-500">No task plan templates exist.</p>}
             {!loading && products.length > 0 && !visibleProducts.length && (
               <p className="text-sm text-slate-500">No products match this filter.</p>
             )}

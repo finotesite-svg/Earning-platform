@@ -100,7 +100,7 @@ export default function TaskSubmitModal({ task, onClose, onSubmitSuccess }) {
             />
           </div>
           <label className="block text-sm font-medium text-slate-300">
-            Add screenshots (PNG, JPEG, or WebP; max 2 MB each, 6 MB combined, up to five evidence items total)
+            Add screenshots
             <input
               type="file"
               accept="image/png,image/jpeg,image/webp"

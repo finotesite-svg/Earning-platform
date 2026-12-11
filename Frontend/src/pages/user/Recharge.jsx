@@ -29,7 +29,13 @@ export default function Recharge() {
   const [tiers, setTiers] = useState([]);
   const [accounts, setAccounts] = useState([]);
   const [supportAgent, setSupportAgent] = useState(null);
+  const [agentOptions, setAgentOptions] = useState({ mode: "user_picks", agents: [] });
+  const [agentOptionsPage, setAgentOptionsPage] = useState(1);
+  const [selectedAgentId, setSelectedAgentId] = useState("");
+  const [reservation, setReservation] = useState(null);
+  const [reservationNow, setReservationNow] = useState(0);
   const [paymentDestination, setPaymentDestination] = useState("company");
+  const [reservationLoading, setReservationLoading] = useState(false);
   const [deposits, setDeposits] = useState([]);
   const [amount, setAmount] = useState(() => searchParams.get("amount") || "");
   const [paymentMethod, setPaymentMethod] = useState("bank");
@@ -83,6 +89,38 @@ export default function Recharge() {
 
   useEffect(() => {
     let active = true;
+    const amountMinor = Math.round(Number(amount) * 100);
+    if (!Number.isSafeInteger(amountMinor) || amountMinor <= 0) {
+      return () => { active = false; };
+    }
+    API.get("/users/agent-payment-options", {
+      params: { amountMinor, page: agentOptionsPage, limit: 20 },
+    })
+      .then(({ data }) => {
+        if (!active) return;
+        const agents = Array.isArray(data.agents) ? data.agents : [];
+        setAgentOptions({ ...data, mode: data.mode || "user_picks", agents, amountMinor });
+        setSelectedAgentId((current) =>
+          agents.some((agent) => agent.id === current) ? current : agents[0]?.id || "",
+        );
+      })
+      .catch((requestError) => {
+        if (active) {
+          setAgentOptions({ mode: "user_picks", agents: [] });
+          setError(requestError.response?.data?.message || "Unable to load collection-agent options.");
+        }
+      });
+    return () => { active = false; };
+  }, [amount, agentOptionsPage]);
+
+  useEffect(() => {
+    if (!reservation?.expiresAt) return undefined;
+    const timer = window.setInterval(() => setReservationNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [reservation?.expiresAt]);
+
+  useEffect(() => {
+    let active = true;
     if (!investmentProductId) return () => { active = false; };
     Promise.all([
       API.get(`/products/${encodeURIComponent(investmentProductId)}`),
@@ -114,7 +152,7 @@ export default function Recharge() {
             productId: investmentProductId,
             product: null,
             loading: false,
-            error: requestError.response?.data?.message || "Unable to load this investment product.",
+            error: requestError.response?.data?.message || "Unable to load this task plan.",
           });
         }
       });
@@ -128,20 +166,24 @@ export default function Recharge() {
   );
   const selectedProductAmount = investmentProduct &&
     Number(amount) === Number(investmentProduct.price);
-  const agentCollectionAccount = supportAgent?.collectionAccount || null;
   const selectedAccount = paymentDestination === "agent"
-    ? agentCollectionAccount
+    ? reservation?.collectionAccount
     : accounts.find((account) => account.method === paymentMethod);
-  const availableMethods = paymentDestination === "agent"
-    ? agentCollectionAccount ? [agentCollectionAccount.method] : []
-    : [...new Set(accounts.map((account) => account.method))];
+  const availableMethods = [...new Set(accounts.map((account) => account.method))];
+  const currentAmountMinor = Math.round(Number(amount) * 100);
+  const currentAgentOptions = agentOptions.amountMinor === currentAmountMinor
+    ? agentOptions
+    : { mode: agentOptions.mode, agents: [] };
+  const reservationSeconds = reservation?.expiresAt
+    ? Math.max(0, Math.ceil((new Date(reservation.expiresAt).getTime() - reservationNow) / 1000))
+    : 0;
   const isProductRecharge = Boolean(investmentProductId);
   const filteredDeposits = deposits.filter((deposit) => {
     if (historyFilter === "All") return true;
     return statusLabel(deposit.status) === historyFilter;
   });
 
-  const continueToPayment = () => {
+  const continueToPayment = async () => {
     setError("");
     if (isProductRecharge && !selectedProductAmount) {
       setError("The product price could not be verified. Return to the product list and try again.");
@@ -151,11 +193,50 @@ export default function Recharge() {
       setError("Choose one of the available recharge amounts.");
       return;
     }
-    if (!selectedAccount) {
+    if (paymentDestination === "company" && !selectedAccount) {
       setError(`No ${providerName(paymentMethod)} account is configured. Please contact support.`);
       return;
     }
+    if (paymentDestination === "agent") {
+      if (currentAgentOptions.mode === "user_picks" && !selectedAgentId) {
+        setError("No available agent has enough room for this payment. Use the official account or try later.");
+        return;
+      }
+      setReservationLoading(true);
+      try {
+        const amountMinor = Math.round(Number(amount) * 100);
+        const { data } = await API.post("/users/agent-payment-reservations", {
+          amountMinor,
+          ...(currentAgentOptions.mode === "user_picks" ? { agentId: selectedAgentId } : {}),
+        });
+        setReservation(data.reservation);
+        setSupportAgent(data.agent || null);
+        setPaymentMethod(data.reservation.collectionAccount.method);
+        setReservationNow(Date.now());
+        setStep(2);
+      } catch (requestError) {
+        setError(requestError.response?.data?.message || "Unable to reserve a collection agent.");
+      } finally {
+        setReservationLoading(false);
+      }
+      return;
+    }
     setStep(2);
+  };
+
+  const returnToDestinationSelection = async () => {
+    if (reservation?._id) {
+      try {
+        await API.delete(`/users/agent-payment-reservations/${reservation._id}`);
+      } catch (requestError) {
+        if (requestError.response?.status !== 404) {
+          setError(requestError.response?.data?.message || "Unable to release the payment reservation.");
+          return;
+        }
+      }
+      setReservation(null);
+    }
+    setStep(1);
   };
 
   const copyText = async (label, value) => {
@@ -194,6 +275,7 @@ export default function Recharge() {
       (!selectedTier && !selectedProductAmount) ||
       (isProductRecharge && !selectedProductAmount) ||
       !selectedAccount ||
+      paymentDestination === "agent" && reservationSeconds <= 0 ||
       !reference.trim() ||
       !paymentEvidence
     ) {
@@ -207,8 +289,8 @@ export default function Recharge() {
         paymentMethod,
         reference: reference.trim(),
         paymentEvidence,
-        ...(paymentDestination === "agent" && supportAgent?.id
-          ? { collectionAgentId: supportAgent.id }
+        ...(paymentDestination === "agent" && reservation?._id
+          ? { reservationId: reservation._id }
           : {}),
         ...(selectedProductAmount ? { investmentProductId } : {}),
       });
@@ -218,6 +300,7 @@ export default function Recharge() {
       setReference("");
       setPaymentEvidence("");
       setEvidenceName("");
+      setReservation(null);
       setStep(1);
       setView("history");
       await load();
@@ -239,7 +322,7 @@ export default function Recharge() {
                 <ArrowLeft className="h-5 w-5" />
               </Link>
               <h1 className="text-xl font-semibold">
-                {view === "history" ? "Recharge Orders" : investmentProduct ? "Recharge for product" : "Recharge"}
+                {view === "history" ? "Recharge Orders" : investmentProduct ? "Recharge for task plan" : "Recharge"}
               </h1>
               {view === "history" ? (
                 <button type="button" onClick={() => { setView("recharge"); setMessage(""); }} aria-label="Back to recharge" className="rounded-full p-2 hover:bg-white/20">
@@ -281,7 +364,7 @@ export default function Recharge() {
                         <p role="alert" className="text-sm text-rose-800">{investmentProductError}</p>
                       ) : investmentProduct ? (
                         <>
-                          <h2 className="text-base font-bold">Product: {investmentProduct.name}</h2>
+                          <h2 className="text-base font-bold">Task plan: {investmentProduct.name}</h2>
                           <p className="mt-2 text-sm text-slate-600">Transfer this exact amount:</p>
                           <p className="mt-1 text-xl font-extrabold text-emerald-800">{money(investmentProduct.price)}</p>
                           <p className="mt-2 text-xs leading-5 text-slate-600">
@@ -307,70 +390,107 @@ export default function Recharge() {
                     </>
                   )}
 
-                  {agentCollectionAccount && (
-                    <>
-                      <h2 className="mt-8 text-base font-bold">Payment destination</h2>
-                      <div className="mt-3 grid gap-3 sm:grid-cols-2">
-                        <button type="button" onClick={() => {
-                          setPaymentDestination("company");
-                          const firstMethod = accounts[0]?.method;
-                          if (firstMethod) setPaymentMethod(firstMethod);
-                        }}
-                          className={`rounded-2xl border p-4 text-left ${paymentDestination === "company" ? "border-emerald-800 bg-emerald-50" : "border-slate-200 bg-white"}`}>
-                          <span className="block font-bold">Official SILK ROAD account</span>
-                          <span className="mt-1 block text-xs text-slate-500">Direct company payment and admin verification</span>
-                        </button>
-                        <button type="button" onClick={() => {
-                          setPaymentDestination("agent");
-                          setPaymentMethod(agentCollectionAccount.method);
-                        }}
-                          className={`rounded-2xl border p-4 text-left ${paymentDestination === "agent" ? "border-emerald-800 bg-emerald-50" : "border-slate-200 bg-white"}`}>
-                          <span className="block font-bold">Assigned agent: {supportAgent.name}</span>
-                          <span className="mt-1 block text-xs text-slate-500">Wallet credit only after finance verifies agent settlement</span>
-                        </button>
-                      </div>
-                    </>
+                  <h2 className="mt-8 text-base font-bold">Payment destination</h2>
+                  <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                    <button type="button" onClick={() => setPaymentDestination("company")}
+                      className={`rounded-2xl border p-4 text-left ${paymentDestination === "company" ? "border-emerald-800 bg-emerald-50" : "border-slate-200 bg-white"}`}>
+                      <span className="block font-bold">Official SILK ROAD account</span>
+                      <span className="mt-1 block text-xs text-slate-500">Direct company payment and admin verification</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={currentAgentOptions.mode === "user_picks" && !currentAgentOptions.agents.length}
+                      onClick={() => setPaymentDestination("agent")}
+                      className={`rounded-2xl border p-4 text-left disabled:cursor-not-allowed disabled:opacity-50 ${paymentDestination === "agent" ? "border-emerald-800 bg-emerald-50" : "border-slate-200 bg-white"}`}
+                    >
+                      <span className="block font-bold">Agent collection</span>
+                      <span className="mt-1 block text-xs text-slate-500">
+                        {currentAgentOptions.mode === "auto_assign"
+                          ? "An available agent is selected when you reserve."
+                          : currentAgentOptions.agents.length
+                            ? `${currentAgentOptions.agents.length} agent${currentAgentOptions.agents.length === 1 ? "" : "s"} currently have enough room.`
+                            : "No available agent has enough room for this amount."}
+                      </span>
+                    </button>
+                  </div>
+
+                  {paymentDestination === "agent" && currentAgentOptions.mode === "user_picks" && (
+                    <div className="mt-4 space-y-2">
+                      {currentAgentOptions.agents.map((agent) => (
+                        <label key={agent.id} className={`flex cursor-pointer items-center justify-between gap-3 rounded-xl border p-3 ${selectedAgentId === agent.id ? "border-emerald-700 bg-emerald-50" : "border-slate-200 bg-white"}`}>
+                          <span className="flex items-center gap-3">
+                            <input type="radio" name="collection-agent" checked={selectedAgentId === agent.id} onChange={() => setSelectedAgentId(agent.id)} />
+                            <span>
+                              <span className="block text-sm font-semibold">{agent.name}</span>
+                              <span className="block text-xs text-slate-500">{agent.method === "bank" ? "Bank" : "Telebirr"} · room {money(agent.roomMinor / 100)}</span>
+                            </span>
+                          </span>
+                        </label>
+                      ))}
+                      {currentAgentOptions.totalPages > 1 && (
+                        <div className="flex items-center justify-between pt-2 text-xs">
+                          <button type="button" disabled={currentAgentOptions.page <= 1} onClick={() => setAgentOptionsPage((page) => Math.max(1, page - 1))} className="rounded border border-slate-200 px-3 py-1.5 disabled:opacity-40">Previous</button>
+                          <span>Page {currentAgentOptions.page} of {currentAgentOptions.totalPages}</span>
+                          <button type="button" disabled={currentAgentOptions.page >= currentAgentOptions.totalPages} onClick={() => setAgentOptionsPage((page) => page + 1)} className="rounded border border-slate-200 px-3 py-1.5 disabled:opacity-40">Next</button>
+                        </div>
+                      )}
+                    </div>
                   )}
 
-                  <h2 className="mt-8 text-base font-bold">Payment method</h2>
-                  <div className="mt-3 grid grid-cols-2 gap-3">
-                    {[
-                      ["bank", "Commercial Bank of Ethiopia", "CBE bank transfer"],
-                      ["telebirr", "Telebirr", "Telebirr transfer"],
-                    ].map(([method, title, caption]) => {
-                      const enabled = availableMethods.includes(method);
-                      return (
-                        <button key={method} type="button" disabled={!enabled} onClick={() => setPaymentMethod(method)}
-                          className={`flex min-h-[76px] items-center gap-3 rounded-2xl border p-3 text-left transition disabled:cursor-not-allowed disabled:opacity-50 ${paymentMethod === method ? "border-emerald-800 bg-emerald-800 text-white" : "border-emerald-900/10 bg-white text-slate-800 hover:border-emerald-500"}`}>
-                          <span className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border ${paymentMethod === method ? "border-white" : "border-slate-400"}`}>
-                            {paymentMethod === method && <span className="h-2.5 w-2.5 rounded-full bg-white" />}
-                          </span>
-                          <span className="min-w-0">
-                            <span className="block text-sm font-bold leading-tight">{title}</span>
-                            <span className={`mt-1 block text-[10px] ${paymentMethod === method ? "text-emerald-100" : "text-slate-500"}`}>{enabled ? caption : "Unavailable"}</span>
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                  {!availableMethods.length && <p className="mt-3 text-sm text-amber-800">Payment instructions have not been configured yet.</p>}
+                  {paymentDestination === "company" && (
+                    <>
+                      <h2 className="mt-8 text-base font-bold">Payment method</h2>
+                      <div className="mt-3 grid grid-cols-2 gap-3">
+                        {[
+                          ["bank", "Commercial Bank of Ethiopia", "CBE bank transfer"],
+                          ["telebirr", "Telebirr", "Telebirr transfer"],
+                        ].map(([method, title, caption]) => {
+                          const enabled = availableMethods.includes(method);
+                          return (
+                            <button key={method} type="button" disabled={!enabled} onClick={() => setPaymentMethod(method)}
+                              className={`flex min-h-[76px] items-center gap-3 rounded-2xl border p-3 text-left transition disabled:cursor-not-allowed disabled:opacity-50 ${paymentMethod === method ? "border-emerald-800 bg-emerald-800 text-white" : "border-emerald-900/10 bg-white text-slate-800 hover:border-emerald-500"}`}>
+                              <span className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border ${paymentMethod === method ? "border-white" : "border-slate-400"}`}>
+                                {paymentMethod === method && <span className="h-2.5 w-2.5 rounded-full bg-white" />}
+                              </span>
+                              <span className="min-w-0">
+                                <span className="block text-sm font-bold leading-tight">{title}</span>
+                                <span className={`mt-1 block text-[10px] ${paymentMethod === method ? "text-emerald-100" : "text-slate-500"}`}>{enabled ? caption : "Unavailable"}</span>
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                      {!availableMethods.length && <p className="mt-3 text-sm text-amber-800">Payment instructions have not been configured yet.</p>}
+                    </>
+                  )}
                   <button
                     type="button"
                     onClick={continueToPayment}
                     disabled={
-                      !availableMethods.length ||
+                      reservationLoading ||
+                      paymentDestination === "company" && !availableMethods.length ||
+                      paymentDestination === "agent" &&
+                        currentAgentOptions.mode === "user_picks" && !selectedAgentId ||
                       investmentProductLoading ||
                       (isProductRecharge ? !selectedProductAmount : !tiers.length)
                     }
                     className="mt-8 flex w-full items-center justify-center gap-2 rounded-full bg-emerald-800 px-5 py-3.5 font-bold text-white shadow-lg shadow-emerald-900/10 transition hover:bg-emerald-900 disabled:opacity-50">
-                    Continue to payment <ArrowLeft className="h-4 w-4 rotate-180" />
+                    {reservationLoading ? "Reserving agent..." : paymentDestination === "agent" ? "Reserve agent & continue" : "Continue to payment"}
+                    {!reservationLoading && <ArrowLeft className="h-4 w-4 rotate-180" />}
                   </button>
                 </>
               ) : (
                 <>
-                  <button type="button" onClick={() => setStep(1)} className="mb-4 inline-flex items-center gap-2 text-sm font-semibold text-emerald-800">
+                  <button type="button" onClick={returnToDestinationSelection} className="mb-4 inline-flex items-center gap-2 text-sm font-semibold text-emerald-800">
                     <ArrowLeft className="h-4 w-4" /> Change amount or method
                   </button>
+                  {paymentDestination === "agent" && (
+                    <p role={reservationSeconds > 0 ? "status" : "alert"} className="mb-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+                      {reservationSeconds > 0
+                        ? `Reserved for ${Math.floor(reservationSeconds / 60).toString().padStart(2, "0")}:${(reservationSeconds % 60).toString().padStart(2, "0")}. Agent: ${supportAgent?.name || "Assigned agent"}.`
+                        : "This reservation expired. Return and reserve an agent again before paying."}
+                    </p>
+                  )}
                   <section className="rounded-2xl bg-white p-5 shadow-sm sm:p-6">
                     <div className="text-center">
                       <span className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-emerald-50 text-emerald-800">
@@ -414,7 +534,7 @@ export default function Recharge() {
                     <p className="mt-3 text-xs leading-5 text-slate-500">
                       Transfer the exact amount, then enter the transaction reference and attach the receipt. Your wallet is credited only after manual verification.
                       {paymentDestination === "agent" && " The assigned agent records collection, then transfers it to the official account for finance verification before wallet credit."}
-                      {investmentProduct && " The product purchase is a separate step after your wallet is credited."}
+                      {investmentProduct && " The task-plan purchase is a separate step after your wallet is credited."}
                     </p>
                     <form onSubmit={submit} className="mt-5 space-y-4">
                       <label className="block text-sm font-semibold">
@@ -467,7 +587,7 @@ export default function Recharge() {
                       <p className="mt-3 text-sm font-bold">{money(deposit.amount)}</p>
                       {deposit.investmentProductName && (
                         <p className="mt-1 text-xs font-semibold text-emerald-800">
-                          Product purchase recharge: {deposit.investmentProductName}
+                          Task-plan purchase recharge: {deposit.investmentProductName}
                         </p>
                       )}
                       <p className="mt-1 break-all text-xs text-slate-500">Order: {deposit.orderId || deposit._id}</p>

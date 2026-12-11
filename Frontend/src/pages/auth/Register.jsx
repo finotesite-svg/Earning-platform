@@ -1,6 +1,5 @@
 import { useState } from "react";
 import { useNavigate, Link, useSearchParams } from "react-router-dom";
-import { useAuth } from "../../context/useAuth";
 import API from "../../services/api";
 import { User, Phone, Lock, Gift, Eye, EyeOff, Loader2 } from "lucide-react";
 
@@ -17,7 +16,6 @@ export default function Register() {
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
 
-  const { login } = useAuth();
   const navigate = useNavigate();
 
   const handlePhoneChange = (e) => {
@@ -40,8 +38,8 @@ export default function Register() {
       setError("Enter a valid 9-digit Ethiopian phone number.");
       return;
     }
-    if (password.length < 8 || !/[a-z]/i.test(password) || !/\d/.test(password)) {
-      setError("Use at least 8 characters, including at least one letter and one number.");
+    if (password.length < 12 || !/[a-z]/i.test(password) || !/\d/.test(password)) {
+      setError("Use at least 12 characters, including at least one letter and one number.");
       return;
     }
     if (password !== confirmPassword) {
@@ -54,14 +52,13 @@ export default function Register() {
 
     try {
       await API.get("/auth/csrf");
-      const response = await API.post("/auth/register", {
+      const { data } = await API.post("/auth/register", {
         name: name.trim(),
         phone: fullPhoneNumber,
         password,
         referralCode: referralCode.trim() || undefined,
       });
-      login(response.data.user);
-      navigate("/");
+      navigate("/login", { state: { registrationNotice: data.message } });
     } catch (err) {
       setError(err.response?.data?.message || "Unable to create account.");
     } finally {
@@ -128,7 +125,7 @@ export default function Register() {
 
           <div>
             <label className="block text-sm font-medium text-slate-300 mb-2">
-              Password (8+ characters, with a letter and number)
+              Password
             </label>
             <div className="relative flex items-center">
               <Lock className="absolute left-4 w-5 h-5 text-slate-400" />

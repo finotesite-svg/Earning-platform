@@ -28,6 +28,7 @@ import Checkout from "./pages/user/Checkout";
 import MyOrders from "./pages/user/MyOrders";
 import StoreOrderDetail from "./pages/user/StoreOrderDetail";
 import MyInvestments from "./pages/user/MyInvestments";
+import MyTaskPlans from "./pages/user/MyTaskPlans";
 import AdminDashboard from "./pages/admin/AdminDashboard";
 import ManageTasks from "./pages/admin/ManageTasks";
 import ManageUsers from "./pages/admin/ManageUsers";
@@ -45,6 +46,7 @@ import VipMemberships from "./pages/admin/VipMemberships";
 import SupportTickets from "./pages/admin/SupportTickets";
 import AgentManagement from "./pages/admin/AgentManagement";
 import AgentSettlements from "./pages/admin/AgentSettlements";
+import ReferralReview from "./pages/admin/ReferralReview";
 import AgentDashboard from "./pages/agent/AgentDashboard";
 import { StoreCartProvider } from "./context/StoreCartContext";
 import { useAuth } from "./context/useAuth";
@@ -115,6 +117,7 @@ export default function App() {
         <Route path="/investment-products" element={userOnly(<InvestmentProducts />)} />
         <Route path="/investment-products/:id" element={userOnly(<InvestmentProductDetail />)} />
         <Route path="/my-investments" element={userOnly(<MyInvestments />)} />
+        <Route path="/my-plans" element={userOnly(<MyTaskPlans />)} />
 
         {/* Admin Routes */}
         <Route path="/admin" element={adminOnly(<AdminDashboard />)} />
@@ -128,6 +131,7 @@ export default function App() {
         <Route path="/admin/support" element={adminOnly(<SupportTickets />)} />
         <Route path="/admin/agents" element={adminOnly(<AgentManagement />)} />
         <Route path="/admin/agent-settlements" element={adminOnly(<AgentSettlements />)} />
+        <Route path="/admin/referrals" element={adminOnly(<ReferralReview />)} />
         <Route path="/admin/users" element={adminOnly(<ManageUsers />)} />
         <Route
           path="/admin/submissions"

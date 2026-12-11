@@ -58,11 +58,11 @@ export default function ResetPassword() {
     if (
       !normalizedPhone ||
       !code.trim() ||
-      newPassword.length < 8 ||
+      newPassword.length < 12 ||
       !/[a-z]/i.test(newPassword) ||
       !/\d/.test(newPassword)
     ) {
-      setError("Enter a valid reset token and a password of at least 8 characters with a letter and number.");
+      setError("Enter a valid reset token and a password of at least 12 characters with a letter and number.");
       return;
     }
     setLoading(true);
@@ -126,7 +126,7 @@ export default function ResetPassword() {
         {step === 1 ? (
           <form onSubmit={handleRequestOtp} className="space-y-4">
             <p className="text-xs text-slate-400">
-              Use at least 8 characters, including at least one letter and one number.
+              Use at least 12 characters, including at least one letter and one number.
             </p>
             <div>
               <label className="block text-sm font-medium text-slate-300 mb-2">

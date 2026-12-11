@@ -14,6 +14,7 @@ import {
   CircleDollarSign,
   Package,
   LifeBuoy,
+  ShieldAlert,
 } from "lucide-react";
 
 export default function AdminDashboard() {
@@ -406,8 +407,8 @@ export default function AdminDashboard() {
                   icon: CheckSquare,
                 },
                 {
-                  label: "Manage cycle products",
-                  detail: "Edit configured product cycles and terms",
+                  label: "Manage task plans",
+                  detail: "Edit plan caps, durations, and terms",
                   to: "/admin/products",
                   icon: BarChart3,
                 },
@@ -446,6 +447,12 @@ export default function AdminDashboard() {
                   detail: "Ledger, referrals, and audit activity",
                   to: "/admin/reports",
                   icon: BarChart3,
+                },
+                {
+                  label: "Review flagged referrals",
+                  detail: "Review registration signals before allowing rewards",
+                  to: "/admin/referrals",
+                  icon: ShieldAlert,
                 },
               ].map(({ label, detail, to, icon: Icon }) => (
                 <Link

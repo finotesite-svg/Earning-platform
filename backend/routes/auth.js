@@ -8,24 +8,93 @@ const AuthSession = require('../models/AuthSession');
 const User = require('../models/User');
 const Referral = require('../models/Referral');
 const Notification = require('../models/Notification');
-const { verificationLimiter } = require('../middleware/rateLimitMiddleware');
-const { jwtSecret } = require('../config/auth');
+const { verificationLimiter, refreshLimiter } = require('../middleware/rateLimitMiddleware');
+const { jwtSecret, fingerprintSecret } = require('../config/auth');
 const { refreshCookie, setAuthCookies, setCsrfCookie, clearAuthCookies, getRequestCookie } = require('../utils/authCookies');
 const { createCsrfToken } = require('../middleware/csrfMiddleware');
 const { isStrongPassword, passwordPolicyMessage } = require('../utils/passwordPolicy');
+const validateBody = require('../middleware/validateBody');
+const { authSchemas } = require('../validation/requestSchemas');
 
 const exposeDevelopmentCredentials =
   process.env.NODE_ENV === 'development' &&
   process.env.AUTH_EXPOSE_CODES === 'true';
 
 const refreshLifetimeMs = 30 * 24 * 60 * 60 * 1000;
+const accountLockDurationMs = 15 * 60 * 1000;
+const sendWindowMs = 60 * 60 * 1000;
+const sendCooldownMs = 60 * 1000;
+const maxCredentialSendsPerWindow = 3;
+let dummyPasswordHash;
 
 const hashToken = (token) => crypto.createHash('sha256').update(token).digest('hex');
 const isTransactionUnavailable = (error) =>
   error.code === 20 ||
   /transaction numbers are only allowed|transactions? (?:are|is) not supported|replica set/i.test(error.message || '');
 const fingerprint = (value) =>
-  crypto.createHmac('sha256', jwtSecret).update(value || 'unknown').digest('hex');
+  crypto.createHmac('sha256', fingerprintSecret).update(value || 'unknown').digest('hex');
+
+function isAccountLocked(user, field, now = new Date()) {
+  return Boolean(user[field] && user[field] > now);
+}
+
+async function clearExpiredAccountLock(user, attemptsField, lockedUntilField) {
+  const now = new Date();
+  if (!user[lockedUntilField] || user[lockedUntilField] > now) return;
+  await User.updateOne(
+    { _id: user._id, [lockedUntilField]: user[lockedUntilField] },
+    { $set: { [attemptsField]: 0, [lockedUntilField]: null } },
+  );
+  user[attemptsField] = 0;
+  user[lockedUntilField] = null;
+}
+
+async function recordFailedAttempt(userId, attemptsField, lockedUntilField, maximum) {
+  const now = new Date();
+  const unlockedFilter = {
+    _id: userId,
+    $or: [
+      { [lockedUntilField]: { $exists: false } },
+      { [lockedUntilField]: null },
+      { [lockedUntilField]: { $lte: now } },
+    ],
+  };
+  const updated = await User.findOneAndUpdate(
+    unlockedFilter,
+    { $inc: { [attemptsField]: 1 } },
+    { returnDocument: 'after' },
+  ).select(`+${attemptsField}`);
+  if (updated?.[attemptsField] >= maximum) {
+    await User.updateOne({ ...unlockedFilter, [attemptsField]: { $gte: maximum } }, {
+      $set: { [lockedUntilField]: new Date(now.getTime() + accountLockDurationMs) },
+    });
+  }
+}
+
+function allowCredentialSend(user, sentAtField, windowStartField, countField, now) {
+  if (user[sentAtField] && now - user[sentAtField] < sendCooldownMs) return false;
+  let windowStart = user[windowStartField];
+  let count = Number(user[countField] || 0);
+  if (!windowStart || now - windowStart >= sendWindowMs) {
+    windowStart = now;
+    count = 0;
+  }
+  if (count >= maxCredentialSendsPerWindow) return false;
+  user[sentAtField] = now;
+  user[windowStartField] = windowStart;
+  user[countField] = count + 1;
+  return true;
+}
+
+async function compareAgainstDummyHash(password) {
+  if (!dummyPasswordHash) {
+    dummyPasswordHash = await bcrypt.hash(
+      crypto.randomBytes(32).toString('hex'),
+      await bcrypt.genSalt(12),
+    );
+  }
+  await bcrypt.compare(password, dummyPasswordHash);
+}
 
 async function createSession(user, req, res) {
   const now = new Date();
@@ -66,7 +135,7 @@ router.get('/csrf', (_req, res) => {
   res.json({ message: 'CSRF token initialized.' });
 });
 
-router.post('/refresh', async (req, res) => {
+router.post('/refresh', refreshLimiter, async (req, res) => {
   const currentToken = getRequestCookie(req, refreshCookie);
   if (!currentToken) {
     clearAuthCookies(res);
@@ -149,7 +218,7 @@ router.post('/logout', async (req, res) => {
 });
 
 // Register
-router.post('/register', async (req, res) => {
+router.post('/register', validateBody(authSchemas.register), async (req, res) => {
   let session;
   let newUser;
   try {
@@ -159,21 +228,29 @@ router.post('/register', async (req, res) => {
         message: `Name, phone, and a valid password are required. ${passwordPolicyMessage}`,
       });
     }
-    const existingUser = await User.findOne({ phone });
-    if (existingUser) return res.status(400).json({ message: 'User with this phone number already exists.' });
+    const registrationMessage =
+      'If registration can be completed, sign in to continue. Phone verification is required before withdrawals.';
 
     let referrer = null;
     if (referralCode?.trim()) {
       referrer = await User.findOne({ referralCode: referralCode.trim().toUpperCase(), isActive: true })
-        .select("+registrationIpHash +registrationUserAgentHash");
+        .select("+registrationIpHash +registrationUserAgentHash +registrationFingerprintVersion");
       if (!referrer) return res.status(400).json({ message: 'Referral code is invalid.' });
     }
 
-    const hashedPassword = await bcrypt.hash(password, await bcrypt.genSalt(10));
-    const registrationFingerprint = (value) =>
-      crypto.createHmac('sha256', jwtSecret).update(value || 'unknown').digest('hex');
-    const registrationIpHash = registrationFingerprint(req.ip);
-    const registrationUserAgentHash = registrationFingerprint(req.get('user-agent'));
+    const hashedPassword = await bcrypt.hash(password, await bcrypt.genSalt(12));
+    const existingUser = await User.findOne({ phone });
+    if (existingUser) return res.status(202).json({ message: registrationMessage });
+    const registrationIpHash = fingerprint(req.ip);
+    const registrationUserAgentHash = fingerprint(req.get('user-agent'));
+    const fraudFlagsForReferrer = referrer?.registrationFingerprintVersion === 2
+      ? [
+          referrer.registrationIpHash === registrationIpHash && 'matching_registration_ip',
+          referrer.registrationUserAgentHash === registrationUserAgentHash &&
+            req.get('user-agent') && 'matching_registration_user_agent',
+        ].filter(Boolean)
+      : [];
+    const isReferralFlagged = fraudFlagsForReferrer.length > 0;
     const userData = {
       name: name.trim(),
       phone,
@@ -184,6 +261,7 @@ router.post('/register', async (req, res) => {
       referredBy: referrer ? referrer._id : null,
       registrationIpHash,
       registrationUserAgentHash,
+      registrationFingerprintVersion: 2,
     };
 
     if (!referrer) {
@@ -195,15 +273,12 @@ router.post('/register', async (req, res) => {
       try {
         await session.withTransaction(async () => {
           [newUser] = await User.create([userData], { session });
-          const sameFingerprint =
-            referrer.registrationIpHash === registrationIpHash &&
-            referrer.registrationUserAgentHash === registrationUserAgentHash;
           await Referral.create([{
             referrerId: referrer._id,
             referredUserId: newUser._id,
             reward: 0,
-            status: sameFingerprint ? 'Flagged' : 'Active',
-            fraudFlags: sameFingerprint ? ['matching_registration_fingerprint'] : [],
+            status: isReferralFlagged ? 'Flagged' : 'Active',
+            fraudFlags: fraudFlagsForReferrer,
           }], { session });
         });
       } catch (error) {
@@ -211,16 +286,13 @@ router.post('/register', async (req, res) => {
         // Referral registration remains usable on standalone development MongoDB.
         // Compensate by removing the new user if the referral record cannot be saved.
         newUser = await User.create(userData);
-        const sameFingerprint =
-          referrer.registrationIpHash === registrationIpHash &&
-          referrer.registrationUserAgentHash === registrationUserAgentHash;
         try {
           await Referral.create({
             referrerId: referrer._id,
             referredUserId: newUser._id,
             reward: 0,
-            status: sameFingerprint ? 'Flagged' : 'Active',
-            fraudFlags: sameFingerprint ? ['matching_registration_fingerprint'] : [],
+            status: isReferralFlagged ? 'Flagged' : 'Active',
+            fraudFlags: fraudFlagsForReferrer,
           });
         } catch (referralError) {
           try {
@@ -233,15 +305,13 @@ router.post('/register', async (req, res) => {
       }
     }
 
-    await createSession(newUser, req, res);
-    res.status(201).json({
-      message: 'User registered successfully!',
-      user: { id: newUser._id, name: newUser.name, phone: newUser.phone, balance: newUser.balance, role: newUser.role, referralCode: newUser.referralCode }
-    });
+    res.status(202).json({ message: registrationMessage });
   } catch (error) {
     console.error('Registration error:', error);
     if (error.code === 11000) {
-      return res.status(409).json({ message: 'An account with this phone number already exists.' });
+      return res.status(202).json({
+        message: 'If registration can be completed, sign in to continue. Phone verification is required before withdrawals.',
+      });
     }
     res.status(error.statusCode || (isTransactionUnavailable(error) ? 503 : 500)).json({
       message: error.statusCode
@@ -256,14 +326,35 @@ router.post('/register', async (req, res) => {
 });
 
 // Login
-router.post('/login', async (req, res) => {
+router.post('/login', validateBody(authSchemas.login), async (req, res) => {
   try {
     const { phone, password } = req.body;
-    if (!phone || !password) return res.status(400).json({ message: 'Phone and password are required.' });
-    const user = await User.findOne({ phone });
-    if (!user || !user.isActive) return res.status(400).json({ message: 'Invalid phone number or password.' });
+    const invalidCredentials = () =>
+      res.status(401).json({ message: 'Invalid phone number or password.' });
+    const user = await User.findOne({ phone })
+      .select('+loginFailedAttempts +loginLockedUntil');
+    if (!user) {
+      await compareAgainstDummyHash(password);
+      return invalidCredentials();
+    }
+    if (!user.isActive) {
+      await bcrypt.compare(password, user.password);
+      return invalidCredentials();
+    }
+    if (isAccountLocked(user, 'loginLockedUntil')) {
+      await bcrypt.compare(password, user.password);
+      return invalidCredentials();
+    }
+    await clearExpiredAccountLock(user, 'loginFailedAttempts', 'loginLockedUntil');
     const isMatch = await bcrypt.compare(password, user.password);
-    if (!isMatch) return res.status(400).json({ message: 'Invalid phone number or password.' });
+    if (!isMatch) {
+      await recordFailedAttempt(user._id, 'loginFailedAttempts', 'loginLockedUntil', 10);
+      return invalidCredentials();
+    }
+    await User.updateOne(
+      { _id: user._id },
+      { $set: { loginFailedAttempts: 0, loginLockedUntil: null } },
+    );
     await createSession(user, req, res);
     res.json({ message: 'Login successful', user: { id: user._id, name: user.name, phone: user.phone, balance: user.balance, role: user.role, referralCode: user.referralCode } });
   } catch (error) {
@@ -273,18 +364,38 @@ router.post('/login', async (req, res) => {
 });
 
 // Send verification code - Finding #4: Hash verification code
-router.post('/send-verification', verificationLimiter, async (req, res) => {
+router.post('/send-verification', verificationLimiter, validateBody(authSchemas.sendVerification), async (req, res) => {
   try {
     const { phone } = req.body;
-    if (!phone) return res.status(400).json({ message: 'Phone number is required.' });
-    const user = await User.findOne({ phone });
-    if (!user) return res.json({ message: 'If the account exists, a verification code can be used to verify it.' });
-    const code = String(Math.floor(100000 + Math.random() * 900000));
+    if (!exposeDevelopmentCredentials) {
+      return res.status(503).json({ message: 'Phone verification delivery is not configured.' });
+    }
+    const user = await User.findOne({ phone }).select(
+      '+verificationCode +verificationExpiry +verificationAttempts +verificationLockedUntil +verificationCodeSentAt +verificationSendWindowStartedAt +verificationSendCount',
+    );
+    const message = 'If the account exists, a verification code can be used to verify it.';
+    if (!user) return res.status(202).json({ message });
+    const now = new Date();
+    if (isAccountLocked(user, 'verificationLockedUntil', now)) {
+      return res.status(202).json({ message });
+    }
+    await clearExpiredAccountLock(user, 'verificationAttempts', 'verificationLockedUntil');
+    if (!allowCredentialSend(
+      user,
+      'verificationCodeSentAt',
+      'verificationSendWindowStartedAt',
+      'verificationSendCount',
+      now,
+    )) {
+      return res.status(202).json({ message });
+    }
+    const code = String(crypto.randomInt(100000, 1000000));
     user.verificationCode = crypto.createHash('sha256').update(code).digest('hex');
-    user.verificationExpiry = new Date(Date.now() + 10 * 60 * 1000);
+    user.verificationExpiry = new Date(now.getTime() + 10 * 60 * 1000);
+    user.verificationAttempts = 0;
     await user.save();
-    res.json({
-      message: 'Verification code generated.',
+    res.status(202).json({
+      message,
       ...(exposeDevelopmentCredentials ? { developmentCode: code } : {}),
     });
   } catch (error) {
@@ -294,19 +405,30 @@ router.post('/send-verification', verificationLimiter, async (req, res) => {
 });
 
 // Verify phone - Finding #4: Compare hashed verification code
-router.post('/verify-phone', async (req, res) => {
+router.post('/verify-phone', validateBody(authSchemas.verifyPhone), async (req, res) => {
   try {
     const { phone, code } = req.body;
-    if (!phone || !code) return res.status(400).json({ message: 'Phone number and verification code are required.' });
-    const user = await User.findOne({ phone });
-    if (!user) return res.status(404).json({ message: 'User not found.' });
+    if (!exposeDevelopmentCredentials) {
+      return res.status(503).json({ message: 'Phone verification delivery is not configured.' });
+    }
+    const user = await User.findOne({ phone }).select(
+      '+verificationCode +verificationExpiry +verificationAttempts +verificationLockedUntil',
+    );
+    const invalidCode = () =>
+      res.status(400).json({ message: 'Invalid or expired verification code.' });
+    if (!user) return invalidCode();
+    if (isAccountLocked(user, 'verificationLockedUntil')) return invalidCode();
+    await clearExpiredAccountLock(user, 'verificationAttempts', 'verificationLockedUntil');
     const hashedCode = crypto.createHash('sha256').update(code).digest('hex');
     if (!user.verificationCode || user.verificationCode !== hashedCode || !user.verificationExpiry || user.verificationExpiry < new Date()) {
-      return res.status(400).json({ message: 'Invalid or expired verification code.' });
+      await recordFailedAttempt(user._id, 'verificationAttempts', 'verificationLockedUntil', 5);
+      return invalidCode();
     }
     user.isVerified = true;
     user.verificationCode = null;
     user.verificationExpiry = null;
+    user.verificationAttempts = 0;
+    user.verificationLockedUntil = null;
     await user.save();
     res.json({ message: 'Phone number verified successfully.' });
   } catch (error) {
@@ -316,18 +438,38 @@ router.post('/verify-phone', async (req, res) => {
 });
 
 // Forgot password
-router.post('/forgot-password', async (req, res) => {
+router.post('/forgot-password', validateBody(authSchemas.forgotPassword), async (req, res) => {
   try {
     const { phone } = req.body;
-    if (!phone) return res.status(400).json({ message: 'Phone number is required.' });
-    const user = await User.findOne({ phone });
-    if (!user) return res.json({ message: 'If the account exists, a valid reset token is required to continue.' });
+    if (!exposeDevelopmentCredentials) {
+      return res.status(503).json({ message: 'Password reset delivery is not configured.' });
+    }
+    const user = await User.findOne({ phone }).select(
+      '+resetPasswordToken +resetPasswordExpiry +resetPasswordAttempts +resetPasswordLockedUntil +resetPasswordRequestedAt +resetPasswordRequestWindowStartedAt +resetPasswordRequestCount',
+    );
+    const message = 'If the account exists, a valid reset token is required to continue.';
+    if (!user) return res.status(202).json({ message });
+    const now = new Date();
+    if (isAccountLocked(user, 'resetPasswordLockedUntil', now)) {
+      return res.status(202).json({ message });
+    }
+    await clearExpiredAccountLock(user, 'resetPasswordAttempts', 'resetPasswordLockedUntil');
+    if (!allowCredentialSend(
+      user,
+      'resetPasswordRequestedAt',
+      'resetPasswordRequestWindowStartedAt',
+      'resetPasswordRequestCount',
+      now,
+    )) {
+      return res.status(202).json({ message });
+    }
     const resetToken = crypto.randomBytes(32).toString('hex');
     user.resetPasswordToken = crypto.createHash('sha256').update(resetToken).digest('hex');
-    user.resetPasswordExpiry = new Date(Date.now() + 60 * 60 * 1000);
+    user.resetPasswordExpiry = new Date(now.getTime() + 60 * 60 * 1000);
+    user.resetPasswordAttempts = 0;
     await user.save();
-    res.json({
-      message: 'If the account exists, a valid reset token is required to continue.',
+    res.status(202).json({
+      message,
       ...(exposeDevelopmentCredentials ? { developmentToken: resetToken } : {}),
     });
   } catch (error) {
@@ -337,21 +479,35 @@ router.post('/forgot-password', async (req, res) => {
 });
 
 // Reset password
-router.post('/reset-password', async (req, res) => {
+router.post('/reset-password', validateBody(authSchemas.resetPassword), async (req, res) => {
   try {
     const { phone, token, newPassword } = req.body;
-    if (!phone || !token || !isStrongPassword(newPassword)) {
+    if (!isStrongPassword(newPassword)) {
       return res.status(400).json({ message: `Phone, token, and a valid new password are required. ${passwordPolicyMessage}` });
     }
+    if (!exposeDevelopmentCredentials) {
+      return res.status(503).json({ message: 'Password reset delivery is not configured.' });
+    }
     const hashedToken = crypto.createHash('sha256').update(token).digest('hex');
-    const user = await User.findOne({ phone });
+    const user = await User.findOne({ phone }).select(
+      '+resetPasswordToken +resetPasswordExpiry +resetPasswordAttempts +resetPasswordLockedUntil',
+    );
     if (!user) return res.status(400).json({ message: 'Invalid or expired reset token.' });
-    if (!user.resetPasswordToken || user.resetPasswordToken !== hashedToken || !user.resetPasswordExpiry || user.resetPasswordExpiry < new Date()) {
+    if (isAccountLocked(user, 'resetPasswordLockedUntil')) {
       return res.status(400).json({ message: 'Invalid or expired reset token.' });
     }
-    user.password = await bcrypt.hash(newPassword, await bcrypt.genSalt(10));
+    await clearExpiredAccountLock(user, 'resetPasswordAttempts', 'resetPasswordLockedUntil');
+    if (!user.resetPasswordToken || user.resetPasswordToken !== hashedToken || !user.resetPasswordExpiry || user.resetPasswordExpiry < new Date()) {
+      await recordFailedAttempt(user._id, 'resetPasswordAttempts', 'resetPasswordLockedUntil', 5);
+      return res.status(400).json({ message: 'Invalid or expired reset token.' });
+    }
+    user.password = await bcrypt.hash(newPassword, await bcrypt.genSalt(12));
     user.resetPasswordToken = null;
     user.resetPasswordExpiry = null;
+    user.resetPasswordAttempts = 0;
+    user.resetPasswordLockedUntil = null;
+    user.loginFailedAttempts = 0;
+    user.loginLockedUntil = null;
     await user.save();
     res.json({ message: 'Password reset successfully.' });
   } catch (error) {

@@ -7,5 +7,5 @@ module.exports = {
   heroImageUrl: "",
   marketplaceEyebrow: "Marketplace",
   marketplaceTitle: "Shop physical products",
-  marketplaceDescription: "Browse the store catalog and track orders separately from cycle products.",
+  marketplaceDescription: "Browse the store catalog and manage task plans separately.",
 };

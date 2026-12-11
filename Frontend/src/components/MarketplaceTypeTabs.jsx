@@ -2,7 +2,7 @@ import { NavLink } from "react-router-dom";
 
 const productTypes = [
   { to: "/products", label: "Store products", end: true },
-  { to: "/investment-products", label: "Investment cycles", end: true },
+  { to: "/investment-products", label: "Task plans", end: true },
 ];
 
 export default function MarketplaceTypeTabs() {

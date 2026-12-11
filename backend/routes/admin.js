@@ -1,5 +1,6 @@
 const express = require("express");
 const mongoose = require("mongoose");
+const crypto = require("node:crypto");
 const router = express.Router();
 const Task = require("../models/Task");
 const TaskSubmission = require("../models/TaskSubmission");
@@ -7,13 +8,27 @@ const WithdrawalRequest = require("../models/WithdrawalRequest");
 const User = require("../models/User");
 const Notification = require("../models/Notification");
 const SystemSetting = require("../models/SystemSetting");
+const UserPlan = require("../models/UserPlan");
 const SupportTicket = require("../models/SupportTicket");
 const AuditLog = require("../models/AuditLog");
 const LedgerEntry = require("../models/LedgerEntry");
 const PaymentEvent = require("../models/PaymentEvent");
 const DepositRequest = require("../models/DepositRequest");
 const AgentSettlement = require("../models/AgentSettlement");
+const AgentStatementImport = require("../models/AgentStatementImport");
+const AgentStatementLine = require("../models/AgentStatementLine");
+const PaymentReservation = require("../models/PaymentReservation");
+const Referral = require("../models/Referral");
 const { reconcileWallets } = require("../services/walletReconciliation");
+const {
+  readEvidence,
+  streamEvidence,
+} = require("../services/receiptEvidence");
+const {
+  cancelUnpaidReservations,
+  flagSubmittedDepositsForAdmin,
+  reassignCustomers,
+} = require("../services/agentLifecycle");
 const ScheduledJobRun = require("../models/ScheduledJobRun");
 const Investment = require("../models/Investment");
 const ProductOrder = require("../models/ProductOrder");
@@ -27,6 +42,15 @@ const { getVipSettings, getVipSpend } = require("../services/vipMembership");
 const defaultRechargeTiers = require("../config/defaultRechargeTiers");
 const { isInvestmentReturnsEnabled } = require("../config/investmentCyclePolicy");
 const defaultSiteContent = require("../config/defaultSiteContent");
+const validateBody = require("../middleware/validateBody");
+const { financialSchemas } = require("../validation/requestSchemas");
+const {
+  calculateAllowedTaskRewardMinor,
+  getDayKey,
+  toMinorUnits,
+} = require("../utils/taskPlanPolicy");
+const { parseAgentStatementCsv } = require("../services/agentStatementCsv");
+const { calculateAgentFeeMinor, resolveAgentFee } = require("../services/agentFees");
 
 router.use(authMiddleware, authorizeRoles("admin"));
 
@@ -311,17 +335,26 @@ router.get("/users/:id/details", async (req, res) => {
 
 router.get("/agents", async (_req, res) => {
   try {
-    const [supportAgents, financeOperators] = await Promise.all([
-      User.find({ role: "support_agent", isActive: true })
-        .select("name phone telegramUsername collectionAccount")
+    const [supportAgents, financeOperators, platformSettings] = await Promise.all([
+      User.find({ role: "support_agent" })
+        .select("name phone telegramUsername collectionAccount isActive agentProfile")
         .sort({ name: 1 })
         .lean(),
       User.find({ role: "finance_operator", isActive: true })
         .select("name phone")
         .sort({ name: 1 })
         .lean(),
+      SystemSetting.findOne({ key: "platform" })
+        .select("agentTrustLimits agentSuspensionWarningThreshold agentMaxCustomersPerAgent")
+        .lean(),
     ]);
-    res.json({ supportAgents, financeOperators });
+    res.json({
+      supportAgents,
+      financeOperators,
+      agentTrustLimits: platformSettings?.agentTrustLimits || {},
+      agentSuspensionWarningThreshold: platformSettings?.agentSuspensionWarningThreshold || null,
+      agentMaxCustomersPerAgent: platformSettings?.agentMaxCustomersPerAgent || null,
+    });
   } catch (error) {
     console.error("Agent directory error:", error);
     res.status(500).json({ message: "Unable to load platform agents." });
@@ -343,6 +376,252 @@ router.get("/agent-customers", async (_req, res) => {
   }
 });
 
+router.patch("/agents/:id/profile", async (req, res) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(400).json({ message: "Invalid support agent." });
+    }
+    const {
+      status,
+      trustLevel,
+      maxUnsettledAmountMinor,
+      settleWithinHours,
+      agentFeeOverrideEnabled,
+      agentFeeType,
+      agentFeeValueMinor,
+      agentFeeRateBasisPoints,
+      isActive,
+      reason,
+    } = req.body;
+    if (status !== undefined && !["active", "limited", "suspended"].includes(status) ||
+      trustLevel !== undefined && !["new", "standard", "trusted"].includes(trustLevel) ||
+      agentFeeOverrideEnabled !== undefined && typeof agentFeeOverrideEnabled !== "boolean" ||
+      agentFeeType !== undefined && !["fixed", "percent"].includes(agentFeeType) ||
+      agentFeeValueMinor !== undefined &&
+        (!Number.isSafeInteger(Number(agentFeeValueMinor)) || Number(agentFeeValueMinor) < 0) ||
+      agentFeeRateBasisPoints !== undefined &&
+        (!Number.isSafeInteger(Number(agentFeeRateBasisPoints)) ||
+          Number(agentFeeRateBasisPoints) < 0 || Number(agentFeeRateBasisPoints) > 10000) ||
+      isActive !== undefined && typeof isActive !== "boolean" ||
+      reason !== undefined && (typeof reason !== "string" || reason.trim().length > 500)) {
+      return res.status(400).json({ message: "Choose a valid agent status and trust level." });
+    }
+    const cleanReason = typeof reason === "string" ? reason.trim() : "";
+    const updatedAgent = await withMongoTransaction(async (session) => {
+      const agent = await User.findOne({
+        _id: req.params.id,
+        role: "support_agent",
+      }).select("name phone isActive collectionAccount agentProfile").session(session);
+      if (!agent) {
+        const error = new Error("Support agent not found.");
+        error.statusCode = 404;
+        throw error;
+      }
+      const settings = await SystemSetting.findOne({ key: "platform" })
+        .select("agentTrustLimits agentSuspensionWarningThreshold agentMaxCustomersPerAgent")
+        .session(session);
+      const oldStatus = agent.agentProfile.status;
+      const nextStatus = status || oldStatus;
+      const nextIsActive = isActive === undefined
+        ? nextStatus === "active" ? true : agent.isActive
+        : isActive;
+      const isReactivation =
+        (oldStatus === "suspended" || !agent.isActive) &&
+        nextStatus === "active" &&
+        nextIsActive;
+      const isSuspension =
+        nextStatus === "suspended" && oldStatus !== "suspended" ||
+        (!nextIsActive && agent.isActive);
+      if ((isReactivation || isSuspension) && !cleanReason) {
+        const error = new Error("Provide a reason for suspending or reactivating the agent.");
+        error.statusCode = 400;
+        throw error;
+      }
+
+      const nextTrustLevel = trustLevel || agent.agentProfile.trustLevel;
+      const feeOverrideEnabled = agentFeeOverrideEnabled ??
+        agent.agentProfile.agentFeeOverrideEnabled ?? false;
+      const feeType = agentFeeType || agent.agentProfile.agentFeeType || "fixed";
+      const feeValueMinor = agentFeeValueMinor === undefined
+        ? agent.agentProfile.agentFeeValueMinor || 0
+        : Number(agentFeeValueMinor);
+      const feeRateBasisPoints = agentFeeRateBasisPoints === undefined
+        ? agent.agentProfile.agentFeeRateBasisPoints || 0
+        : Number(agentFeeRateBasisPoints);
+      if (feeOverrideEnabled && (
+        feeType === "fixed" && !Number.isSafeInteger(feeValueMinor) ||
+        feeType === "percent" && !Number.isSafeInteger(feeRateBasisPoints)
+      )) {
+        const error = new Error("Configure a valid fixed fee or percentage override.");
+        error.statusCode = 400;
+        throw error;
+      }
+      const defaults = settings?.agentTrustLimits?.[nextTrustLevel];
+      const limitMinor = maxUnsettledAmountMinor === undefined
+        ? agent.agentProfile.maxUnsettledAmountMinor || defaults?.maxUnsettledAmountMinor
+        : Number(maxUnsettledAmountMinor);
+      const deadlineHours = settleWithinHours === undefined
+        ? agent.agentProfile.settleWithinHours || defaults?.settleWithinHours
+        : Number(settleWithinHours);
+      if (!Number.isSafeInteger(limitMinor) || limitMinor <= 0 ||
+        !Number.isSafeInteger(deadlineHours) || deadlineHours <= 0 || deadlineHours > 720) {
+        const error = new Error("Set a positive whole-minor-unit holding limit and settlement deadline.");
+        error.statusCode = 400;
+        throw error;
+      }
+      if (limitMinor < agent.agentProfile.pendingAmountMinor + agent.agentProfile.unsettledAmountMinor) {
+        const error = new Error("The holding limit cannot be lower than the agent's reserved and unsettled total.");
+        error.statusCode = 409;
+        throw error;
+      }
+      if (nextStatus === "active") {
+        if (agent.collectionAccount?.status !== "Approved") {
+          const error = new Error("Approve the agent's collection account before enabling collections.");
+          error.statusCode = 409;
+          throw error;
+        }
+        if (!Number.isSafeInteger(settings?.agentMaxCustomersPerAgent) ||
+          settings.agentMaxCustomersPerAgent < 1) {
+          const error = new Error("Configure the maximum assigned customers per agent before activating agents.");
+          error.statusCode = 409;
+          throw error;
+        }
+        if (!Number.isSafeInteger(settings?.agentSuspensionWarningThreshold) ||
+          settings.agentSuspensionWarningThreshold < 1) {
+          const error = new Error("Configure the overdue warning threshold before activating agents.");
+          error.statusCode = 409;
+          throw error;
+        }
+        const overdue = await DepositRequest.exists({
+          collectionAgentId: agent._id,
+          status: "Pending",
+          collectionStatus: { $in: ["Collected", "Submitted for Settlement"] },
+          dueAt: { $lte: new Date() },
+        }).session(session);
+        if (overdue) {
+          const error = new Error("Resolve overdue collections before activating this agent.");
+          error.statusCode = 409;
+          throw error;
+        }
+      }
+      if (!nextIsActive) {
+        const openCollections = await DepositRequest.exists({
+          collectionAgentId: agent._id,
+          status: "Pending",
+        }).session(session);
+        const submittedReservations = await PaymentReservation.exists({
+          agentId: agent._id,
+          status: "PaymentSubmitted",
+        }).session(session);
+        if (openCollections || submittedReservations) {
+          const error = new Error("Resolve pending collections and submitted payments before disabling the agent account.");
+          error.statusCode = 409;
+          throw error;
+        }
+      }
+
+      agent.isActive = nextIsActive;
+      agent.agentProfile.status = nextStatus;
+      agent.agentProfile.trustLevel = nextTrustLevel;
+      agent.agentProfile.maxUnsettledAmountMinor = limitMinor;
+      agent.agentProfile.settleWithinHours = deadlineHours;
+      agent.agentProfile.agentFeeOverrideEnabled = feeOverrideEnabled;
+      agent.agentProfile.agentFeeType = feeType;
+      agent.agentProfile.agentFeeValueMinor = feeValueMinor;
+      agent.agentProfile.agentFeeRateBasisPoints = feeRateBasisPoints;
+      agent.agentProfile.pendingAmountMinor = agent.agentProfile.pendingAmountMinor || 0;
+      agent.agentProfile.unsettledAmountMinor = agent.agentProfile.unsettledAmountMinor || 0;
+      if (isReactivation) {
+        agent.agentProfile.overdueWarningCount = 0;
+        agent.agentProfile.reactivatedAt = new Date();
+        agent.agentProfile.reactivationReason = cleanReason;
+        agent.agentProfile.suspendedAt = undefined;
+        agent.agentProfile.suspensionReason = undefined;
+      } else if (isSuspension) {
+        agent.agentProfile.suspendedAt = new Date();
+        agent.agentProfile.suspensionReason = cleanReason;
+      }
+      await agent.save({ session });
+
+      const unavailable = !agent.isActive || agent.agentProfile.status !== "active";
+      if (unavailable) {
+        await flagSubmittedDepositsForAdmin(
+          agent._id,
+          session,
+          req.user.userId,
+          cleanReason || "Agent is unavailable",
+        );
+        await cancelUnpaidReservations(agent._id, session, req.user.userId, cleanReason || "Agent is unavailable");
+        await reassignCustomers(agent._id, session, req.user.userId, cleanReason || "Agent is unavailable");
+      }
+      await AuditLog.create([{
+        adminId: req.user.userId,
+        actorId: req.user.userId,
+        action: "agent_profile_limit_change",
+        targetType: "User",
+        targetId: agent._id,
+        details: {
+          status: nextStatus,
+          isActive: nextIsActive,
+          trustLevel: nextTrustLevel,
+          maxUnsettledAmountMinor: limitMinor,
+          settleWithinHours: deadlineHours,
+          agentFeeOverrideEnabled: feeOverrideEnabled,
+          agentFeeType: feeType,
+          agentFeeValueMinor: feeValueMinor,
+          agentFeeRateBasisPoints: feeRateBasisPoints,
+          reason: cleanReason || undefined,
+        },
+      }], { session });
+      if (isSuspension) {
+        await AuditLog.create([{
+          adminId: req.user.userId,
+          actorId: req.user.userId,
+          action: "agent_suspension",
+          targetType: "User",
+          targetId: agent._id,
+          details: { reason: cleanReason },
+        }], { session });
+      }
+      if (isReactivation) {
+        await AuditLog.create([{
+          adminId: req.user.userId,
+          actorId: req.user.userId,
+          action: "agent_reactivation",
+          targetType: "User",
+          targetId: agent._id,
+          details: { reason: cleanReason },
+        }], { session });
+      }
+      if (isSuspension || isReactivation) {
+        const admins = await User.find({ role: "admin", isActive: true })
+          .select("_id")
+          .session(session)
+          .lean();
+        const title = isSuspension ? "Support agent suspended" : "Support agent reactivated";
+        const message = isSuspension
+          ? `${agent.name}'s support-agent account was suspended. Reason: ${cleanReason}`
+          : `${agent.name}'s support-agent account was reactivated.`;
+        await Notification.create([
+          ...admins.map((admin) => ({ userId: admin._id, title, message })),
+          { userId: agent._id, title, message: isSuspension
+            ? `Your support-agent account was suspended. Reason: ${cleanReason}`
+            : "Your support-agent account was reactivated." },
+        ], { session });
+      }
+      return User.findById(agent._id)
+        .select("name phone isActive collectionAccount agentProfile")
+        .session(session);
+    });
+    res.json({ message: "Agent capacity profile updated.", agent: updatedAgent });
+  } catch (error) {
+    console.error("Agent capacity profile update error:", error);
+    res.status(error.statusCode || 500).json({
+      message: error.statusCode ? error.message : "Unable to update the agent capacity profile.",
+    });
+  }
+});
+
 router.patch("/users/:id/support-agent", async (req, res) => {
   try {
     if (!mongoose.isValidObjectId(req.params.id)) {
@@ -357,15 +636,22 @@ router.patch("/users/:id/support-agent", async (req, res) => {
         _id: supportAgentId,
         role: "support_agent",
         isActive: true,
+        "agentProfile.status": "active",
       }).select("_id");
       if (!agent) return res.status(400).json({ message: "Choose an active support agent." });
     }
-    const pendingAgentCollections = await DepositRequest.countDocuments({
-      userId: req.params.id,
-      collectionAgentId: { $exists: true },
-      status: "Pending",
-    });
-    if (pendingAgentCollections) {
+    const [pendingAgentCollections, openReservations] = await Promise.all([
+      DepositRequest.countDocuments({
+        userId: req.params.id,
+        collectionAgentId: { $exists: true },
+        status: "Pending",
+      }),
+      PaymentReservation.countDocuments({
+        userId: req.params.id,
+        status: { $in: ["Reserved", "PaymentSubmitted"] },
+      }),
+    ]);
+    if (pendingAgentCollections || openReservations) {
       return res.status(409).json({
         message: "Resolve pending agent-collected deposits before changing this customer's support agent.",
       });
@@ -518,6 +804,11 @@ router.patch("/users/:id/status", async (req, res) => {
     }
     const targetUser = await User.findById(req.params.id).select("role isActive");
     if (!targetUser) return res.status(404).json({ message: "User not found." });
+    if (targetUser.role === "support_agent") {
+      return res.status(409).json({
+        message: "Manage support-agent activation in Agent Management and provide a reason.",
+      });
+    }
     if (
       targetUser.role === "admin" &&
       targetUser.isActive &&
@@ -527,25 +818,6 @@ router.patch("/users/:id/status", async (req, res) => {
       return res.status(400).json({ message: "At least one active admin is required." });
     }
     if (targetUser.isActive && !isActive) {
-      if (targetUser.role === "support_agent") {
-        const openCollections = await DepositRequest.countDocuments({
-          collectionAgentId: targetUser._id,
-          status: "Pending",
-        });
-        if (openCollections) {
-          return res.status(409).json({
-            message: "Reassign or finish this agent's pending collections before disabling the account.",
-          });
-        }
-        await User.updateMany(
-          { supportAgentId: targetUser._id },
-          { $unset: { supportAgentId: 1 } },
-        );
-        await SupportTicket.updateMany(
-          { assignedAgentId: targetUser._id },
-          { $unset: { assignedAgentId: 1 } },
-        );
-      }
       if (targetUser.role === "finance_operator") {
         const openPayouts = await WithdrawalRequest.countDocuments({
           payoutOperatorId: targetUser._id,
@@ -631,9 +903,18 @@ router.patch("/users/:id/role", async (req, res) => {
       }
     }
 
+    const roleUpdate = { role };
+    if (role === "support_agent" && targetUser.role !== "support_agent") {
+      roleUpdate["agentProfile.status"] = "limited";
+      roleUpdate["agentProfile.trustLevel"] = "new";
+      roleUpdate["agentProfile.maxUnsettledAmountMinor"] = 0;
+      roleUpdate["agentProfile.settleWithinHours"] = 0;
+      roleUpdate["agentProfile.pendingAmountMinor"] = 0;
+      roleUpdate["agentProfile.unsettledAmountMinor"] = 0;
+    }
     const user = await User.findByIdAndUpdate(
       req.params.id,
-      { $set: { role } },
+      { $set: roleUpdate },
       { new: true, runValidators: true },
     ).select("name phone role isActive isVerified balance createdAt");
 
@@ -983,6 +1264,7 @@ router.put("/submissions/:id", async (req, res) => {
       }
 
       const task = await Task.findById(reviewed.taskId).session(session);
+      let earningMessage = "";
       if (status === "Approved") {
         if (!task) {
           const error = new Error("The task no longer exists; the submission was not approved.");
@@ -1015,27 +1297,207 @@ router.put("/submissions/:id", async (req, res) => {
         const baseRewardAmount = Number.isFinite(reviewed.rewardSnapshot)
           ? reviewed.rewardSnapshot
           : task.reward;
-        const taskUpliftAmount = vipMembership && vipSettings.enabled
-          ? Math.round(baseRewardAmount * vipSettings.taskUpliftPercent) / 100
-          : 0;
-        const rewardAmount = Math.round((baseRewardAmount + taskUpliftAmount) * 100) / 100;
-        user.balance += rewardAmount;
-        await user.save({ session });
-        await LedgerEntry.create([{
-          userId: reviewed.userId,
-          type: "task_reward",
-          amount: rewardAmount,
-          transactionKey: `task-reward:${reviewed._id}`,
-          reference: {
-            taskId: task._id,
-            submissionId: reviewed._id,
-            baseAmount: baseRewardAmount,
-            vipUpliftAmount: taskUpliftAmount,
-            vipUpliftPercent: vipMembership && vipSettings.enabled
-              ? vipSettings.taskUpliftPercent
-              : 0,
-          },
-        }], { session });
+        const now = new Date();
+        const dayTimezone = platformSettings?.taskPlanDayTimezone || "Africa/Addis_Ababa";
+        const todayDate = getDayKey(now, dayTimezone);
+        const plan = reviewed.userPlanId
+          ? await UserPlan.findOne({
+            _id: reviewed.userPlanId,
+            userId: reviewed.userId,
+          }).session(session)
+          : null;
+        let creditedRewardMinor = 0;
+        let planEarningReason = "missing_plan";
+        let taskUpliftAmount = 0;
+        const getPlanReason = (currentPlan) => {
+          if (!currentPlan) return "missing_plan";
+          if (Number(currentPlan.totalEarnedMinor || 0) >= Number(currentPlan.totalCapMinor || 0)) {
+            return "total_cap_reached";
+          }
+          if (
+            currentPlan.status !== "Active" ||
+            currentPlan.startDate > now ||
+            currentPlan.endDate < now
+          ) {
+            return "plan_ended";
+          }
+          const currentTodayTaskCount = currentPlan.todayDate === todayDate
+            ? Number(currentPlan.todayTaskCount || 0)
+            : 0;
+          const currentTodayEarnedMinor = currentPlan.todayDate === todayDate
+            ? Number(currentPlan.todayEarnedMinor || 0)
+            : 0;
+          if (
+            currentPlan.maxTasksPerDay &&
+            currentTodayTaskCount >= currentPlan.maxTasksPerDay
+          ) {
+            return "max_tasks_reached";
+          }
+          if (currentTodayEarnedMinor >= currentPlan.dailyTaskCapMinor) {
+            return "daily_cap_reached";
+          }
+          return null;
+        };
+
+        if (plan) {
+          planEarningReason = getPlanReason(plan);
+          if (
+            planEarningReason === "plan_ended" ||
+            planEarningReason === "total_cap_reached"
+          ) {
+            if (plan.status === "Active") {
+              await UserPlan.updateOne(
+                { _id: plan._id, status: "Active" },
+                { $set: { status: "Completed", completedAt: now } },
+                { session },
+              );
+            }
+          } else if (!planEarningReason) {
+            const scaledReward = baseRewardAmount * Number(plan.rewardMultiplier || 1);
+            taskUpliftAmount = vipMembership && vipSettings.enabled
+              ? Math.round(scaledReward * vipSettings.taskUpliftPercent) / 100
+              : 0;
+            const requestedRewardMinor = toMinorUnits(scaledReward + taskUpliftAmount);
+            if (requestedRewardMinor === null || requestedRewardMinor < 0) {
+              throw new Error("Task reward could not be represented in minor currency units.");
+            }
+
+            const dayEarnedExpr = {
+              $cond: [
+                { $eq: ["$todayDate", todayDate] },
+                { $ifNull: ["$todayEarnedMinor", 0] },
+                0,
+              ],
+            };
+            const dayTaskCountExpr = {
+              $cond: [
+                { $eq: ["$todayDate", todayDate] },
+                { $ifNull: ["$todayTaskCount", 0] },
+                0,
+              ],
+            };
+            const totalEarnedExpr = { $ifNull: ["$totalEarnedMinor", 0] };
+            const allowedRewardExpr = {
+              $max: [
+                0,
+                {
+                  $min: [
+                    requestedRewardMinor,
+                    { $subtract: ["$dailyTaskCapMinor", dayEarnedExpr] },
+                    { $subtract: ["$totalCapMinor", totalEarnedExpr] },
+                  ],
+                },
+              ],
+            };
+            const nextTotalEarnedExpr = {
+              $add: [totalEarnedExpr, allowedRewardExpr],
+            };
+            const capConditions = [
+              { $lt: [totalEarnedExpr, "$totalCapMinor"] },
+              { $gt: [allowedRewardExpr, 0] },
+            ];
+            if (plan.maxTasksPerDay) {
+              capConditions.push({
+                $lt: [dayTaskCountExpr, plan.maxTasksPerDay],
+              });
+            }
+            const updatedPlan = await UserPlan.findOneAndUpdate(
+              {
+                _id: plan._id,
+                userId: reviewed.userId,
+                status: "Active",
+                startDate: { $lte: now },
+                endDate: { $gte: now },
+                $expr: { $and: capConditions },
+              },
+              [{
+                $set: {
+                  todayDate,
+                  todayEarnedMinor: { $add: [dayEarnedExpr, allowedRewardExpr] },
+                  todayTaskCount: { $add: [dayTaskCountExpr, 1] },
+                  totalEarnedMinor: nextTotalEarnedExpr,
+                  status: {
+                    $cond: [
+                      { $gte: [nextTotalEarnedExpr, "$totalCapMinor"] },
+                      "Completed",
+                      "Active",
+                    ],
+                  },
+                  completedAt: {
+                    $cond: [
+                      { $gte: [nextTotalEarnedExpr, "$totalCapMinor"] },
+                      now,
+                      "$completedAt",
+                    ],
+                  },
+                },
+              }],
+              { new: true, session, updatePipeline: true },
+            );
+            if (updatedPlan) {
+              const todayEarnedMinor = plan.todayDate === todayDate
+                ? Number(plan.todayEarnedMinor || 0)
+                : 0;
+              const todayTaskCount = plan.todayDate === todayDate
+                ? Number(plan.todayTaskCount || 0)
+                : 0;
+              creditedRewardMinor = calculateAllowedTaskRewardMinor({
+                requestedRewardMinor,
+                dailyTaskCapMinor: plan.dailyTaskCapMinor,
+                totalCapMinor: plan.totalCapMinor,
+                todayEarnedMinor,
+                totalEarnedMinor: plan.totalEarnedMinor,
+                todayTaskCount,
+                maxTasksPerDay: plan.maxTasksPerDay,
+              });
+              planEarningReason = creditedRewardMinor > 0 ? "paid" : "daily_cap_reached";
+            } else {
+              const currentPlan = await UserPlan.findById(plan._id).session(session);
+              planEarningReason = getPlanReason(currentPlan) ||
+                (requestedRewardMinor === 0 ? "zero_reward" : "daily_cap_reached");
+              if (
+                currentPlan &&
+                (planEarningReason === "plan_ended" || planEarningReason === "total_cap_reached") &&
+                currentPlan.status === "Active"
+              ) {
+                await UserPlan.updateOne(
+                  { _id: currentPlan._id, status: "Active" },
+                  { $set: { status: "Completed", completedAt: now } },
+                  { session },
+                );
+              }
+            }
+            if (creditedRewardMinor > 0) {
+              const rewardAmount = creditedRewardMinor / 100;
+              user.balance = Number((Number(user.balance) + rewardAmount).toFixed(2));
+              await user.save({ session });
+              await LedgerEntry.create([{
+                userId: reviewed.userId,
+                type: "task_reward",
+                amount: rewardAmount,
+                transactionKey: `task-reward:${reviewed._id}`,
+                reference: {
+                  taskId: task._id,
+                  submissionId: reviewed._id,
+                  userPlanId: plan._id,
+                  baseAmount: baseRewardAmount,
+                  rewardMultiplier: plan.rewardMultiplier,
+                  vipUpliftAmount: taskUpliftAmount,
+                  vipUpliftPercent: vipMembership && vipSettings.enabled
+                    ? vipSettings.taskUpliftPercent
+                    : 0,
+                  creditedRewardMinor,
+                },
+              }], { session });
+            }
+          }
+        }
+        reviewed.creditedRewardMinor = creditedRewardMinor;
+        reviewed.planEarningReason = planEarningReason;
+        await reviewed.save({ session });
+        earningMessage = creditedRewardMinor > 0
+          ? `${(creditedRewardMinor / 100).toFixed(2)} ETB task earnings credited.`
+          : `No task earnings credited (${planEarningReason.replace(/_/g, " ")}).`;
 
       } else if (task && task.reservedCount > 0) {
         await Task.updateOne(
@@ -1054,6 +1516,8 @@ router.put("/submissions/:id", async (req, res) => {
           reason,
           taskId: reviewed.taskId,
           userId: reviewed.userId,
+          creditedRewardMinor: reviewed.creditedRewardMinor,
+          planEarningReason: reviewed.planEarningReason,
         },
       }], { session });
       await Notification.create([{
@@ -1062,7 +1526,7 @@ router.put("/submissions/:id", async (req, res) => {
         message: task
           ? status === "Rejected"
             ? `Your submission for "${task.title}" was rejected: ${reason}`
-            : `Your submission for "${task.title}" was approved.`
+            : `Your submission for "${task.title}" was approved. ${earningMessage}`
           : `Your task submission was ${status.toLowerCase()}.`,
       }], { session });
       return reviewed;
@@ -1116,35 +1580,248 @@ router.get("/withdrawals/:id/payout-evidence", async (req, res) => {
 
 router.get("/deposits", async (req, res) => {
   try {
-    const deposits = await DepositRequest.find()
-      .populate("userId", "name phone")
-      .populate("collectionAgentId", "name phone")
-      .populate("settlementId", "status transferReference amount")
-      .sort({ createdAt: -1 });
-    res.json(deposits);
+    const page = Math.max(Number.parseInt(req.query.page, 10) || 1, 1);
+    const limit = Math.min(Math.max(Number.parseInt(req.query.limit, 10) || 20, 1), 50);
+    const [deposits, total] = await Promise.all([
+      DepositRequest.aggregate([
+        { $sort: { createdAt: -1, _id: -1 } },
+        { $skip: (page - 1) * limit },
+        { $limit: limit },
+        {
+          $addFields: {
+            hasPaymentEvidence: {
+              $or: [
+                { $gt: [{ $strLenBytes: { $ifNull: ["$paymentEvidence", ""] } }, 0] },
+                { $gt: [{ $strLenBytes: { $ifNull: ["$paymentEvidenceStorageKey", ""] } }, 0] },
+                { $gt: [{ $strLenBytes: { $ifNull: ["$paymentEvidenceUrl", ""] } }, 0] },
+              ],
+            },
+            hasCollectionEvidence: {
+              $or: [
+                { $gt: [{ $strLenBytes: { $ifNull: ["$collectionEvidence", ""] } }, 0] },
+                { $gt: [{ $strLenBytes: { $ifNull: ["$collectionEvidenceStorageKey", ""] } }, 0] },
+                { $gt: [{ $strLenBytes: { $ifNull: ["$collectionEvidenceUrl", ""] } }, 0] },
+              ],
+            },
+          },
+        },
+        {
+          $project: {
+            orderId: 1,
+            amount: 1,
+            amountMinor: 1,
+            userId: 1,
+            investmentProductName: 1,
+            paymentMethod: 1,
+            reference: 1,
+            originalReference: 1,
+            status: 1,
+            createdAt: 1,
+            collectionAgentId: 1,
+            collectionStatus: 1,
+            collectionReference: 1,
+            settlementId: 1,
+            userBonus: 1,
+            referralCommission: 1,
+            verificationNote: 1,
+            evidenceChecked: 1,
+            adminCollectionReviewRequired: 1,
+            adminCollectionReviewAt: 1,
+            adminCollectionReviewReason: 1,
+            statementMatchStatus: 1,
+            secondReviewRequired: 1,
+            secondReviewBy: 1,
+            secondReviewAt: 1,
+            secondReviewNote: 1,
+            agentFeeMinor: 1,
+            agentFeeCreditedAt: 1,
+            agentFeeReversedAt: 1,
+            agentFeeReversalReason: 1,
+            hasPaymentEvidence: 1,
+            hasCollectionEvidence: 1,
+          },
+        },
+      ]),
+      DepositRequest.countDocuments(),
+    ]);
+    await DepositRequest.populate(deposits, [
+      { path: "userId", select: "name phone" },
+      { path: "collectionAgentId", select: "name phone" },
+      { path: "settlementId", select: "status transferReference amount" },
+    ]);
+    res.json({
+      deposits,
+      pagination: {
+        page,
+        limit,
+        total,
+        pages: Math.max(Math.ceil(total / limit), 1),
+      },
+    });
   } catch (error) {
+    console.error("Admin deposits list error:", error);
     res.status(500).json({ message: "Unable to load deposits." });
   }
 });
 
-router.get("/agent-settlements", async (_req, res) => {
+router.get("/deposits/:id/evidence/:kind", async (req, res) => {
   try {
-    const settlements = await AgentSettlement.find()
-      .populate("agentId", "name phone")
-      .populate({
+    if (!mongoose.isValidObjectId(req.params.id) ||
+      !["payment", "collection"].includes(req.params.kind)) {
+      return res.status(400).json({ message: "Invalid deposit evidence request." });
+    }
+    const prefix = req.params.kind === "payment" ? "payment" : "collection";
+    const evidenceField = `${prefix}Evidence`;
+    const keyField = `${prefix}EvidenceStorageKey`;
+    const contentTypeField = `${prefix}EvidenceContentType`;
+    const deposit = await DepositRequest.findById(req.params.id)
+      .select(`${evidenceField} ${keyField} ${contentTypeField}`)
+      .lean();
+    if (!deposit) return res.status(404).json({ message: "Deposit not found." });
+    const evidence = await readEvidence({
+      key: deposit[keyField],
+      legacyDataUri: deposit[evidenceField],
+      contentType: deposit[contentTypeField],
+    });
+    return streamEvidence(res, evidence);
+  } catch (error) {
+    console.error("Admin deposit evidence error:", error.name);
+    res.status(error.statusCode || 500).json({
+      message: error.statusCode ? error.message : "Unable to load deposit evidence.",
+    });
+  }
+});
+
+router.get("/referrals/flagged", async (_req, res) => {
+  try {
+    const referrals = await Referral.find({ status: "Flagged" })
+      .populate("referrerId", "name phone")
+      .populate("referredUserId", "name phone")
+      .populate("reviewedBy", "name")
+      .sort({ createdAt: -1 })
+      .limit(100);
+    res.json(referrals);
+  } catch (error) {
+    console.error("Flagged referral list error:", error);
+    res.status(500).json({ message: "Unable to load flagged referrals." });
+  }
+});
+
+router.patch("/referrals/:id", validateBody(financialSchemas.referralReview), async (req, res) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(400).json({ message: "Invalid referral ID." });
+    }
+    const referral = await Referral.findById(req.params.id);
+    if (!referral) return res.status(404).json({ message: "Referral not found." });
+
+    const previousStatus = referral.status;
+    const { status, reviewNote } = req.body;
+    referral.status = status;
+    referral.reviewedBy = req.user.userId;
+    referral.reviewedAt = new Date();
+    referral.reviewNote = reviewNote;
+    await referral.save();
+    await AuditLog.create({
+      adminId: req.user.userId,
+      action: "referral_fraud_review",
+      targetType: "Referral",
+      targetId: referral._id,
+      details: { previousStatus, status, reviewNote },
+    });
+    res.json({ message: `Referral marked ${status.toLowerCase()}.`, referral });
+  } catch (error) {
+    console.error("Referral review error:", error);
+    res.status(500).json({ message: "Unable to review the referral." });
+  }
+});
+
+router.get("/agent-settlements", async (req, res) => {
+  try {
+    const page = Math.max(Number.parseInt(req.query.page, 10) || 1, 1);
+    const limit = Math.min(Math.max(Number.parseInt(req.query.limit, 10) || 20, 1), 50);
+    const [settlements, total] = await Promise.all([
+      AgentSettlement.aggregate([
+        { $sort: { status: 1, createdAt: -1, _id: -1 } },
+        { $skip: (page - 1) * limit },
+        { $limit: limit },
+        {
+          $addFields: {
+            hasTransferEvidence: {
+              $or: [
+                { $gt: [{ $strLenBytes: { $ifNull: ["$transferEvidence", ""] } }, 0] },
+                { $gt: [{ $strLenBytes: { $ifNull: ["$transferEvidenceStorageKey", ""] } }, 0] },
+                { $gt: [{ $strLenBytes: { $ifNull: ["$transferEvidenceUrl", ""] } }, 0] },
+              ],
+            },
+          },
+        },
+        {
+          $project: {
+            agentId: 1,
+            depositRequestIds: 1,
+            amount: 1,
+            amountMinor: 1,
+            transferReference: 1,
+            status: 1,
+            submittedAt: 1,
+            reviewedBy: 1,
+            reviewedAt: 1,
+            verificationNote: 1,
+            officialAccountEvidenceChecked: 1,
+            hasTransferEvidence: 1,
+          },
+        },
+      ]),
+      AgentSettlement.countDocuments(),
+    ]);
+    await AgentSettlement.populate(settlements, [
+      { path: "agentId", select: "name phone" },
+      {
         path: "depositRequestIds",
-        select: "orderId amount userId collectionReference",
+        select: "orderId amount userId collectionReference statementMatchStatus",
         populate: { path: "userId", select: "name phone" },
-      })
-      .sort({ status: 1, createdAt: -1 });
-    res.json(settlements);
+      },
+    ]);
+    res.json({
+      settlements,
+      pagination: {
+        page,
+        limit,
+        total,
+        pages: Math.max(Math.ceil(total / limit), 1),
+      },
+    });
   } catch (error) {
     console.error("Agent settlement list error:", error);
     res.status(500).json({ message: "Unable to load agent settlements." });
   }
 });
 
-router.patch("/agent-settlements/:id", async (req, res) => {
+router.get("/agent-settlements/:id/evidence", async (req, res) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(400).json({ message: "Invalid settlement." });
+    }
+    const settlement = await AgentSettlement.findById(req.params.id)
+      .select("transferEvidence transferEvidenceStorageKey transferEvidenceContentType")
+      .lean();
+    if (!settlement) return res.status(404).json({ message: "Settlement not found." });
+    const evidence = await readEvidence({
+      key: settlement.transferEvidenceStorageKey,
+      legacyDataUri: settlement.transferEvidence,
+      contentType: settlement.transferEvidenceContentType,
+    });
+    return streamEvidence(res, evidence);
+  } catch (error) {
+    console.error("Agent settlement evidence error:", error.name);
+    res.status(error.statusCode || 500).json({
+      message: error.statusCode ? error.message : "Unable to load settlement evidence.",
+    });
+  }
+});
+
+router.patch("/agent-settlements/:id", validateBody(financialSchemas.settlementReview), async (req, res) => {
   try {
     const { status, verificationNote, evidenceChecked } = req.body;
     const note = typeof verificationNote === "string" ? verificationNote.trim() : "";
@@ -1182,12 +1859,27 @@ router.patch("/agent-settlements/:id", async (req, res) => {
         error.statusCode = 409;
         throw error;
       }
-      const totalMinor = deposits.reduce((sum, deposit) => sum + Math.round(deposit.amount * 100), 0);
-      if (totalMinor !== Math.round(settlement.amount * 100)) {
+      const depositAmountsMinor = deposits.map(
+        (deposit) => deposit.amountMinor || toMinorUnits(deposit.amount),
+      );
+      if (depositAmountsMinor.some((amount) => !Number.isSafeInteger(amount) || amount <= 0)) {
+        const error = new Error("Settlement contains a deposit with an invalid amount; reconcile the batch before reviewing it.");
+        error.statusCode = 409;
+        throw error;
+      }
+      const totalMinor = depositAmountsMinor.reduce((sum, amount) => sum + amount, 0);
+      const settlementAmountMinor = settlement.amountMinor || toMinorUnits(settlement.amount);
+      const platformSettings = await SystemSetting.findOne({ key: "platform" })
+        .select("agentRandomAuditPercentage agentFeeType agentFeeValueMinor agentFeeRateBasisPoints")
+        .session(session)
+        .lean();
+      const randomAuditPercentage = platformSettings?.agentRandomAuditPercentage || 0;
+      if (totalMinor !== settlementAmountMinor) {
         const error = new Error("Settlement amount does not match the collected deposit orders.");
         error.statusCode = 409;
         throw error;
       }
+      settlement.amountMinor = settlementAmountMinor;
 
       settlement.status = status;
       settlement.reviewedBy = req.user.userId;
@@ -1195,16 +1887,168 @@ router.patch("/agent-settlements/:id", async (req, res) => {
       settlement.verificationNote = note;
       settlement.officialAccountEvidenceChecked = evidenceChecked === true;
       await settlement.save({ session });
-      await DepositRequest.updateMany(
-        { _id: { $in: settlement.depositRequestIds }, settlementId: settlement._id },
-        status === "Verified"
-          ? { $set: { collectionStatus: "Settled" } }
-          : {
-              $set: { collectionStatus: "Collected" },
-              $unset: { settlementId: 1 },
+      let totalAgentFeeMinor = 0;
+      if (status === "Verified") {
+        const agent = await User.findOne({
+          _id: settlement.agentId,
+          role: "support_agent",
+        })
+          .select("agentProfile")
+          .session(session)
+          .lean();
+        if (!agent) {
+          const error = new Error("Settlement agent no longer exists.");
+          error.statusCode = 404;
+          throw error;
+        }
+        const feeConfig = resolveAgentFee(agent.agentProfile, platformSettings || {});
+        const agentUpdate = await User.updateOne(
+          {
+            _id: settlement.agentId,
+            "agentProfile.unsettledAmountMinor": { $gte: totalMinor },
+          },
+          { $inc: { "agentProfile.unsettledAmountMinor": -totalMinor } },
+          { session },
+        );
+        if (agentUpdate.modifiedCount !== 1) {
+          const error = new Error("Agent unsettled-amount counter does not match this settlement; reconcile before verifying.");
+          error.statusCode = 409;
+          throw error;
+        }
+
+        for (const [index, deposit] of deposits.entries()) {
+          const depositAmountMinor = depositAmountsMinor[index];
+          const agentFeeMinor = calculateAgentFeeMinor(depositAmountMinor, feeConfig);
+          if (agentFeeMinor > depositAmountMinor) {
+            const error = new Error("Configured agent fee exceeds a collection amount; update the fee before verifying this settlement.");
+            error.statusCode = 409;
+            throw error;
+          }
+          totalAgentFeeMinor += agentFeeMinor;
+          const bonusAmountMinor = toMinorUnits(deposit.userBonus || 0);
+          if (bonusAmountMinor === null || bonusAmountMinor < 0) {
+            const error = new Error("Deposit bonus amount is invalid; reconcile before verifying.");
+            error.statusCode = 409;
+            throw error;
+          }
+          const reviewedAt = new Date();
+          const secondReviewRequired =
+            crypto.randomInt(0, 100) < randomAuditPercentage;
+          const depositUpdate = await DepositRequest.updateOne(
+            {
+              _id: deposit._id,
+              status: "Pending",
+              settlementId: settlement._id,
+              collectionStatus: "Submitted for Settlement",
             },
-        { session },
-      );
+            {
+              $set: {
+                status: "Approved",
+                collectionStatus: "Settled",
+                amountMinor: depositAmountMinor,
+                reviewedBy: req.user.userId,
+                reviewedAt,
+                verificationNote: note,
+                evidenceChecked: true,
+                verificationMethod: "manual",
+                verifiedBy: req.user.userId,
+                verifiedAt: reviewedAt,
+                adminCollectionReviewRequired: false,
+                secondReviewRequired,
+                secondReviewBy: null,
+                secondReviewAt: null,
+                secondReviewNote: "",
+                agentFeeMinor,
+                agentFeeCreditedAt: reviewedAt,
+                agentFeeReversedAt: null,
+                agentFeeReversalReason: "",
+              },
+            },
+            { session },
+          );
+          if (depositUpdate.modifiedCount !== 1) {
+            const error = new Error("A settlement deposit changed while verification was in progress.");
+            error.statusCode = 409;
+            throw error;
+          }
+
+          const userUpdate = await User.updateOne(
+            { _id: deposit.userId, role: "user" },
+            { $inc: { balance: (depositAmountMinor + bonusAmountMinor) / 100 } },
+            { session },
+          );
+          if (userUpdate.modifiedCount !== 1) {
+            const error = new Error("Deposit owner no longer exists.");
+            error.statusCode = 404;
+            throw error;
+          }
+
+          await LedgerEntry.create([{
+            userId: deposit.userId,
+            type: "deposit",
+            amount: depositAmountMinor / 100,
+            transactionKey: `deposit:${deposit._id}`,
+            reference: {
+              depositRequestId: deposit._id,
+              paymentReference: deposit.reference,
+              settlementId: settlement._id,
+            },
+          }, {
+            userId: deposit.userId,
+            type: "recharge_bonus",
+            amount: bonusAmountMinor / 100,
+            transactionKey: `recharge-bonus:${deposit._id}`,
+            reference: {
+              depositRequestId: deposit._id,
+              rate: deposit.bonusRate,
+              settlementId: settlement._id,
+            },
+          }], { session });
+          if (agentFeeMinor > 0) {
+            const creditedAgent = await User.updateOne(
+              { _id: settlement.agentId, role: "support_agent" },
+              { $inc: { balance: agentFeeMinor / 100 } },
+              { session },
+            );
+            if (creditedAgent.modifiedCount !== 1) {
+              const error = new Error("Settlement agent no longer exists.");
+              error.statusCode = 404;
+              throw error;
+            }
+            await LedgerEntry.create([{
+              userId: settlement.agentId,
+              type: "agent_fee",
+              amount: agentFeeMinor / 100,
+              transactionKey: `agent-fee:${deposit._id}`,
+              reference: {
+                depositRequestId: deposit._id,
+                settlementId: settlement._id,
+              },
+            }], { session });
+          }
+          await Notification.create([{
+            userId: deposit.userId,
+            title: "Recharge approved",
+            message: `${deposit.amount.toFixed(2)} ETB recharge was approved after settlement verification.`,
+          }], { session });
+        }
+        if (totalAgentFeeMinor > 0) {
+          await Notification.create([{
+            userId: settlement.agentId,
+            title: "Agent collection fees credited",
+            message: `${(totalAgentFeeMinor / 100).toFixed(2)} ETB in collection fees was credited after settlement verification.`,
+          }], { session });
+        }
+      } else {
+        await DepositRequest.updateMany(
+          { _id: { $in: settlement.depositRequestIds }, settlementId: settlement._id },
+          {
+            $set: { collectionStatus: "Collected" },
+            $unset: { settlementId: 1 },
+          },
+          { session },
+        );
+      }
       await AuditLog.create([{
         adminId: req.user.userId,
         action: "agent_settlement_review",
@@ -1215,6 +2059,7 @@ router.patch("/agent-settlements/:id", async (req, res) => {
           amount: settlement.amount,
           verificationNote: note,
           officialAccountEvidenceChecked: settlement.officialAccountEvidenceChecked,
+          agentFeeTotalMinor: totalAgentFeeMinor,
         },
       }], { session });
       await Notification.create([{
@@ -1233,7 +2078,311 @@ router.patch("/agent-settlements/:id", async (req, res) => {
   }
 });
 
-router.patch("/deposits/:id", async (req, res) => {
+router.post("/agent-statements/import", async (req, res) => {
+  try {
+    const rows = parseAgentStatementCsv(req.body?.csvContent);
+    const fileName = String(req.body?.fileName || "agent-statement.csv")
+      .split(/[\\/]/)
+      .pop()
+      .trim()
+      .slice(0, 120) || "agent-statement.csv";
+    const imported = await withMongoTransaction(async (session) => {
+      const importRecord = new AgentStatementImport({
+        fileName,
+        importedBy: req.user.userId,
+        rowCount: rows.length,
+        matchedCount: 0,
+        unmatchedCount: 0,
+      });
+      await importRecord.save({ session });
+
+      const settings = await SystemSetting.findOne({ key: "platform" })
+        .select("taskPlanDayTimezone")
+        .session(session)
+        .lean();
+      const dayTimezone = settings?.taskPlanDayTimezone || "Africa/Addis_Ababa";
+      const deposits = await DepositRequest.find({
+        normalizedCollectionReference: { $in: rows.map((row) => row.normalizedReference) },
+        collectionAgentId: { $exists: true, $ne: null },
+        collectionStatus: { $in: ["Collected", "Submitted for Settlement", "Settled"] },
+      })
+        .select("_id normalizedCollectionReference amount amountMinor collectionReceivedAt collectionStatus")
+        .session(session)
+        .lean();
+      const depositsByReference = new Map(
+        deposits.map((deposit) => [deposit.normalizedCollectionReference, deposit]),
+      );
+      const lineRecords = [];
+      const matchedDeposits = [];
+      for (const row of rows) {
+        const deposit = depositsByReference.get(row.normalizedReference);
+        const depositAmountMinor = deposit?.amountMinor || toMinorUnits(deposit?.amount);
+        const depositDate = deposit?.collectionReceivedAt;
+        const sameDate = depositDate instanceof Date &&
+          getDayKey(depositDate, dayTimezone) === getDayKey(row.transactionDate, dayTimezone);
+        const matched = Boolean(deposit) &&
+          depositAmountMinor === row.amountMinor &&
+          sameDate;
+        const matchReason = matched
+          ? ""
+          : !deposit
+            ? "No collection found for this reference."
+            : !sameDate
+              ? "Collection date does not match."
+              : "Collection amount does not match.";
+        lineRecords.push({
+          importId: importRecord._id,
+          rowNumber: row.rowNumber,
+          reference: row.reference,
+          normalizedReference: row.normalizedReference,
+          amountMinor: row.amountMinor,
+          transactionDate: row.transactionDate,
+          status: matched ? "matched" : "unmatched",
+          matchReason,
+          depositRequestId: deposit?._id,
+        });
+        if (deposit) {
+          matchedDeposits.push({ deposit, matched });
+        }
+      }
+
+      for (const { deposit, matched } of matchedDeposits) {
+        const update = await DepositRequest.updateOne(
+          { _id: deposit._id },
+          {
+            $set: {
+              statementMatchStatus: matched ? "matched" : "unmatched",
+              statementImportId: importRecord._id,
+              ...(matched ? { statementMatchedAt: new Date() } : { statementMatchedAt: null }),
+            },
+          },
+          { session },
+        );
+        if (update.modifiedCount !== 1) {
+          const error = new Error("A collection changed while the statement was being matched.");
+          error.statusCode = 409;
+          throw error;
+        }
+      }
+      const matchedCount = lineRecords.filter((line) => line.status === "matched").length;
+      importRecord.matchedCount = matchedCount;
+      importRecord.unmatchedCount = lineRecords.length - matchedCount;
+      await importRecord.save({ session });
+      await AgentStatementLine.insertMany(lineRecords, { session, ordered: true });
+      await AuditLog.create([{
+        adminId: req.user.userId,
+        action: "agent_statement_import",
+        targetType: "AgentStatementImport",
+        targetId: importRecord._id,
+        details: {
+          fileName,
+          rowCount: lineRecords.length,
+          matchedCount,
+          unmatchedCount: lineRecords.length - matchedCount,
+        },
+      }], { session });
+      return importRecord;
+    });
+    res.status(201).json({
+      message: `Statement imported: ${imported.matchedCount} matched, ${imported.unmatchedCount} unmatched.`,
+      import: imported,
+    });
+  } catch (error) {
+    console.error("Agent statement import error:", error);
+    res.status(error.statusCode || 500).json({
+      message: error.statusCode ? error.message : "Unable to import the agent statement.",
+    });
+  }
+});
+
+router.get("/agent-statement-imports", async (req, res) => {
+  try {
+    const page = Math.max(Number.parseInt(req.query.page, 10) || 1, 1);
+    const limit = Math.min(Math.max(Number.parseInt(req.query.limit, 10) || 10, 1), 50);
+    const [imports, total] = await Promise.all([
+      AgentStatementImport.find()
+        .select("fileName importedBy rowCount matchedCount unmatchedCount createdAt")
+        .populate("importedBy", "name")
+        .sort({ createdAt: -1, _id: -1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .lean(),
+      AgentStatementImport.countDocuments(),
+    ]);
+    res.json({
+      imports,
+      pagination: { page, limit, total, pages: Math.max(Math.ceil(total / limit), 1) },
+    });
+  } catch (error) {
+    console.error("Agent statement import list error:", error);
+    res.status(500).json({ message: "Unable to load agent statement imports." });
+  }
+});
+
+router.get("/agent-statement-imports/:id/rows", async (req, res) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(400).json({ message: "Invalid statement import." });
+    }
+    const page = Math.max(Number.parseInt(req.query.page, 10) || 1, 1);
+    const limit = Math.min(Math.max(Number.parseInt(req.query.limit, 10) || 20, 1), 100);
+    const [rows, total] = await Promise.all([
+      AgentStatementLine.find({ importId: req.params.id })
+        .select("rowNumber reference amountMinor transactionDate status matchReason depositRequestId")
+        .sort({ rowNumber: 1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .lean(),
+      AgentStatementLine.countDocuments({ importId: req.params.id }),
+    ]);
+    res.json({
+      rows,
+      pagination: { page, limit, total, pages: Math.max(Math.ceil(total / limit), 1) },
+    });
+  } catch (error) {
+    console.error("Agent statement row list error:", error);
+    res.status(500).json({ message: "Unable to load statement rows." });
+  }
+});
+
+router.patch("/deposits/:id/second-review", async (req, res) => {
+  try {
+    const note = typeof req.body?.note === "string" ? req.body.note.trim() : "";
+    if (!mongoose.isValidObjectId(req.params.id) || note.length < 5 || note.length > 500) {
+      return res.status(400).json({ message: "Provide a valid deposit and a second-review note of 5 to 500 characters." });
+    }
+    const reviewedDeposit = await withMongoTransaction(async (session) => {
+      const deposit = await DepositRequest.findOne({
+        _id: req.params.id,
+        status: "Approved",
+        secondReviewRequired: true,
+        secondReviewAt: null,
+      }).session(session);
+      if (!deposit) {
+        const error = new Error("This deposit is not awaiting a second review.");
+        error.statusCode = 409;
+        throw error;
+      }
+      if (String(deposit.verifiedBy) === String(req.user.userId)) {
+        const error = new Error("A different administrator must complete the second review.");
+        error.statusCode = 403;
+        throw error;
+      }
+      deposit.secondReviewBy = req.user.userId;
+      deposit.secondReviewAt = new Date();
+      deposit.secondReviewNote = note;
+      await deposit.save({ session });
+      await AuditLog.create([{
+        adminId: req.user.userId,
+        action: "agent_collection_second_review",
+        targetType: "DepositRequest",
+        targetId: deposit._id,
+        details: { settlementId: deposit.settlementId, note },
+      }], { session });
+      return deposit;
+    });
+    res.json({ message: "Second review recorded.", deposit: reviewedDeposit });
+  } catch (error) {
+    console.error("Agent collection second-review error:", error);
+    res.status(error.statusCode || 500).json({
+      message: error.statusCode ? error.message : "Unable to complete the second review.",
+    });
+  }
+});
+
+router.patch("/deposits/:id/fee-reversal", async (req, res) => {
+  try {
+    const reason = typeof req.body?.reason === "string" ? req.body.reason.trim() : "";
+    if (!mongoose.isValidObjectId(req.params.id) || reason.length < 5 || reason.length > 500) {
+      return res.status(400).json({ message: "Provide a valid deposit and a fee-reversal reason of 5 to 500 characters." });
+    }
+    const reversedDeposit = await withMongoTransaction(async (session) => {
+      const deposit = await DepositRequest.findOne({
+        _id: req.params.id,
+        status: "Approved",
+        collectionStatus: "Settled",
+        agentFeeCreditedAt: { $exists: true },
+        agentFeeMinor: { $gt: 0 },
+        agentFeeReversedAt: null,
+      }).session(session);
+      if (!deposit) {
+        const error = new Error("This collection has no unreversed agent fee to claw back.");
+        error.statusCode = 409;
+        throw error;
+      }
+      if (String(deposit.verifiedBy) === String(req.user.userId)) {
+        const error = new Error("A different administrator must reverse a fee from a collection they verified.");
+        error.statusCode = 403;
+        throw error;
+      }
+      const feeMinor = deposit.agentFeeMinor;
+      const agentUpdate = await User.updateOne(
+        { _id: deposit.collectionAgentId, role: "support_agent" },
+        { $inc: { balance: -(feeMinor / 100) } },
+        { session },
+      );
+      if (agentUpdate.modifiedCount !== 1) {
+        const error = new Error("The agent account no longer exists.");
+        error.statusCode = 404;
+        throw error;
+      }
+      const reversedAt = new Date();
+      const depositUpdate = await DepositRequest.updateOne(
+        {
+          _id: deposit._id,
+          agentFeeMinor: feeMinor,
+          agentFeeReversedAt: null,
+        },
+        {
+          $set: {
+            agentFeeReversedAt: reversedAt,
+            agentFeeReversalReason: reason,
+          },
+        },
+        { session },
+      );
+      if (depositUpdate.modifiedCount !== 1) {
+        const error = new Error("The collection fee was already reversed.");
+        error.statusCode = 409;
+        throw error;
+      }
+      await LedgerEntry.create([{
+        userId: deposit.collectionAgentId,
+        type: "agent_fee_reversal",
+        amount: -(feeMinor / 100),
+        transactionKey: `agent-fee-reversal:${deposit._id}`,
+        reference: {
+          depositRequestId: deposit._id,
+          settlementId: deposit.settlementId,
+          reason,
+        },
+      }], { session });
+      await AuditLog.create([{
+        adminId: req.user.userId,
+        action: "agent_collection_fee_reversed",
+        targetType: "DepositRequest",
+        targetId: deposit._id,
+        details: { agentId: deposit.collectionAgentId, feeMinor, reason },
+      }], { session });
+      await Notification.create([{
+        userId: deposit.collectionAgentId,
+        title: "Agent collection fee reversed",
+        message: `${(feeMinor / 100).toFixed(2)} ETB fee was reversed: ${reason}`,
+      }], { session });
+      return deposit;
+    });
+    res.json({
+      message: `${(reversedDeposit.agentFeeMinor / 100).toFixed(2)} ETB agent fee reversed.`,
+    });
+  } catch (error) {
+    console.error("Agent fee reversal error:", error);
+    res.status(error.statusCode || 500).json({
+      message: error.statusCode ? error.message : "Unable to reverse the agent fee.",
+    });
+  }
+});
+
+router.patch("/deposits/:id", validateBody(financialSchemas.depositReview), async (req, res) => {
   try {
     const { status, verificationNote, evidenceChecked = false } = req.body;
     if (!["Approved", "Rejected"].includes(status)) {
@@ -1281,9 +2430,43 @@ router.patch("/deposits/:id", async (req, res) => {
             throw error;
           }
         }
+        if (status === "Rejected" && deposit.paymentReservationId) {
+          const reservation = await PaymentReservation.findOneAndUpdate(
+            {
+              _id: deposit.paymentReservationId,
+              agentId: deposit.collectionAgentId,
+              depositRequestId: deposit._id,
+              status: "PaymentSubmitted",
+            },
+            {
+              $set: {
+                status: "Cancelled",
+                releasedAt: new Date(),
+                releaseReason: "deposit_rejected",
+              },
+            },
+            { new: true, session },
+          );
+          if (reservation) {
+            const released = await User.updateOne(
+              {
+                _id: reservation.agentId,
+                "agentProfile.pendingAmountMinor": { $gte: reservation.amountMinor },
+              },
+              { $inc: { "agentProfile.pendingAmountMinor": -reservation.amountMinor } },
+              { session },
+            );
+            if (released.modifiedCount !== 1) {
+              const error = new Error("Agent reservation counter mismatch; reconcile before rejecting this deposit.");
+              error.statusCode = 409;
+              throw error;
+            }
+          }
+        }
       }
 
       deposit.status = status;
+      deposit.adminCollectionReviewRequired = false;
       deposit.reviewedBy = req.user.userId;
       deposit.reviewedAt = new Date();
       deposit.verificationNote = verificationNote.trim();
@@ -1349,7 +2532,7 @@ router.patch("/deposits/:id", async (req, res) => {
   }
 });
 
-router.patch("/withdrawals/:id", async (req, res) => {
+router.patch("/withdrawals/:id", validateBody(financialSchemas.withdrawalReview), async (req, res) => {
   try {
     const { status, payoutOperatorId, verificationNote, evidenceChecked } = req.body;
     if (!["Processing", "Completed", "Rejected"].includes(status)) {
@@ -1545,20 +2728,15 @@ router.get("/settings", async (req, res) => {
           monthlyWithdrawalLimit: 0,
           dailyBonus: 50,
           platformFee: 5,
+          taskPlanDayTimezone: "Africa/Addis_Ababa",
+          agentAssignmentMode: "user_picks",
+          reservationDurationMinutes: 30,
           rechargeCommissionTiers: [
             ...defaultRechargeTiers,
           ],
-          investmentReferralSettings: {
-            maxDepth: 4,
-            teamA: 0,
-            teamB: 0,
-            teamC: 0,
-            teamD: 0,
-          },
           vipSettings: {
             enabled: false,
             minimumSpend: 0,
-            referralUpliftPercent: 0,
             taskUpliftPercent: 0,
             storeOrderCommissionPercent: 0,
             investmentReturnUpliftPercent: 0,
@@ -1593,8 +2771,17 @@ router.put("/settings", async (req, res) => {
       monthlyWithdrawalLimit = 0,
       dailyBonus,
       platformFee,
+      taskPlanDayTimezone,
+      agentAssignmentMode,
+      reservationDurationMinutes,
+      agentSuspensionWarningThreshold,
+      agentMaxCustomersPerAgent,
+      agentRandomAuditPercentage,
+      agentFeeType,
+      agentFeeValueMinor,
+      agentFeeRateBasisPoints,
+      agentTrustLimits = {},
       rechargeCommissionTiers = [],
-      investmentReferralSettings = {},
       vipSettings = {},
       rechargeAccounts = [],
     } = req.body;
@@ -1632,12 +2819,109 @@ router.put("/settings", async (req, res) => {
         message: "Recharge tiers must have unique positive amounts and rates from 0 to 100%.",
       });
     }
-    const savedSettings = await SystemSetting.findOne({ key: "platform" }).select("vipSettings");
+    const savedSettings = await SystemSetting.findOne({ key: "platform" })
+      .select("vipSettings taskPlanDayTimezone agentAssignmentMode reservationDurationMinutes agentSuspensionWarningThreshold agentMaxCustomersPerAgent agentRandomAuditPercentage agentFeeType agentFeeValueMinor agentFeeRateBasisPoints agentTrustLimits");
+    if (!agentTrustLimits || typeof agentTrustLimits !== "object" || Array.isArray(agentTrustLimits)) {
+      return res.status(400).json({ message: "Agent trust limits must be an object keyed by trust level." });
+    }
     const currentVipSettings = getVipSettings(savedSettings);
+    const normalizedTaskPlanDayTimezone =
+      taskPlanDayTimezone ?? savedSettings?.taskPlanDayTimezone ?? "Africa/Addis_Ababa";
+    let taskPlanTimezoneIsValid = typeof normalizedTaskPlanDayTimezone === "string" &&
+      normalizedTaskPlanDayTimezone.trim().length > 0 &&
+      normalizedTaskPlanDayTimezone.length <= 64;
+    if (taskPlanTimezoneIsValid) {
+      try {
+        new Intl.DateTimeFormat("en-US", { timeZone: normalizedTaskPlanDayTimezone }).format(new Date());
+      } catch {
+        taskPlanTimezoneIsValid = false;
+      }
+    }
+    if (!taskPlanTimezoneIsValid) {
+      return res.status(400).json({ message: "Provide a valid IANA timezone for the task-plan day boundary." });
+    }
+    const normalizedAssignmentMode =
+      agentAssignmentMode ?? savedSettings?.agentAssignmentMode ?? "user_picks";
+    const normalizedReservationDuration =
+      Number(reservationDurationMinutes ?? savedSettings?.reservationDurationMinutes ?? 30);
+    const suspensionWarningThreshold = agentSuspensionWarningThreshold === undefined
+      ? savedSettings?.agentSuspensionWarningThreshold
+      : agentSuspensionWarningThreshold === null || agentSuspensionWarningThreshold === ""
+        ? undefined
+        : Number(agentSuspensionWarningThreshold);
+    const maxCustomersPerAgent = agentMaxCustomersPerAgent === undefined
+      ? savedSettings?.agentMaxCustomersPerAgent
+      : agentMaxCustomersPerAgent === null || agentMaxCustomersPerAgent === ""
+        ? undefined
+        : Number(agentMaxCustomersPerAgent);
+    const randomAuditPercentage = Number(
+      agentRandomAuditPercentage ?? savedSettings?.agentRandomAuditPercentage ?? 0,
+    );
+    const normalizedAgentFeeType = agentFeeType ||
+      savedSettings?.agentFeeType || "fixed";
+    const normalizedAgentFeeValueMinor = Number(
+      agentFeeValueMinor ?? savedSettings?.agentFeeValueMinor ?? 0,
+    );
+    const normalizedAgentFeeRateBasisPoints = Number(
+      agentFeeRateBasisPoints ?? savedSettings?.agentFeeRateBasisPoints ?? 0,
+    );
+    if (!["user_picks", "auto_assign"].includes(normalizedAssignmentMode) ||
+      !Number.isSafeInteger(normalizedReservationDuration) ||
+      normalizedReservationDuration < 1 ||
+      normalizedReservationDuration > 1440 ||
+      suspensionWarningThreshold !== undefined &&
+        (!Number.isSafeInteger(suspensionWarningThreshold) ||
+          suspensionWarningThreshold < 1 ||
+          suspensionWarningThreshold > 1000) ||
+      maxCustomersPerAgent !== undefined &&
+        (!Number.isSafeInteger(maxCustomersPerAgent) || maxCustomersPerAgent < 1) ||
+      !Number.isSafeInteger(randomAuditPercentage) ||
+      randomAuditPercentage < 0 ||
+      randomAuditPercentage > 100 ||
+      !["fixed", "percent"].includes(normalizedAgentFeeType) ||
+      !Number.isSafeInteger(normalizedAgentFeeValueMinor) ||
+      normalizedAgentFeeValueMinor < 0 ||
+      !Number.isSafeInteger(normalizedAgentFeeRateBasisPoints) ||
+      normalizedAgentFeeRateBasisPoints < 0 ||
+      normalizedAgentFeeRateBasisPoints > 10000 ||
+      normalizedAssignmentMode === "auto_assign" && maxCustomersPerAgent === undefined) {
+      return res.status(400).json({ message: "Choose a valid agent assignment mode and reservation duration from 1 to 1440 minutes." });
+    }
+    if (suspensionWarningThreshold === undefined || maxCustomersPerAgent === undefined) {
+      const activeAgentsExist = await User.exists({
+        role: "support_agent",
+        isActive: true,
+        "agentProfile.status": "active",
+      });
+      if (activeAgentsExist) {
+        return res.status(409).json({
+          message: "Keep the overdue warning threshold and customer limit configured while agents are active.",
+        });
+      }
+    }
+    const normalizedAgentTrustLimits = {
+      ...(savedSettings?.agentTrustLimits?.toObject?.() || savedSettings?.agentTrustLimits || {}),
+    };
+    for (const trustLevel of ["new", "standard", "trusted"]) {
+      const incoming = agentTrustLimits[trustLevel];
+      if (!incoming) continue;
+      const maxUnsettledAmountMinor = Number(incoming.maxUnsettledAmountMinor);
+      const settleWithinHours = Number(incoming.settleWithinHours);
+      if (!Number.isSafeInteger(maxUnsettledAmountMinor) || maxUnsettledAmountMinor <= 0 ||
+        !Number.isSafeInteger(settleWithinHours) || settleWithinHours <= 0 ||
+        settleWithinHours > 720) {
+        return res.status(400).json({
+          message: `Set a positive ETB holding limit and settlement deadline for the ${trustLevel} trust level.`,
+        });
+      }
+      normalizedAgentTrustLimits[trustLevel] = {
+        maxUnsettledAmountMinor,
+        settleWithinHours,
+      };
+    }
     const vipEnabled = vipSettings.enabled ?? currentVipSettings.enabled;
     const vipValues = [
       vipSettings.minimumSpend ?? currentVipSettings.minimumSpend,
-      vipSettings.referralUpliftPercent ?? currentVipSettings.referralUpliftPercent,
       vipSettings.taskUpliftPercent ?? currentVipSettings.taskUpliftPercent,
       vipSettings.storeOrderCommissionPercent ?? currentVipSettings.storeOrderCommissionPercent,
       vipSettings.investmentReturnUpliftPercent ?? currentVipSettings.investmentReturnUpliftPercent,
@@ -1650,35 +2934,6 @@ router.put("/settings", async (req, res) => {
     ) {
       return res.status(400).json({
         message: "VIP threshold must be non-negative and VIP commission percentages must be between 0 and 100.",
-      });
-    }
-    const investmentReferralValues = [
-      investmentReferralSettings.maxDepth ?? 4,
-      investmentReferralSettings.teamA ?? 0,
-      investmentReferralSettings.teamB ?? 0,
-      investmentReferralSettings.teamC ?? 0,
-      investmentReferralSettings.teamD ?? 0,
-    ].map(Number);
-    const [investmentReferralDepth, ...investmentReferralRates] =
-      investmentReferralValues;
-    const activeInvestmentReferralRate = investmentReferralRates
-      .slice(0, investmentReferralDepth)
-      .reduce((total, rate) => total + rate, 0);
-    const maximumCombinedReferralRate =
-      activeInvestmentReferralRate *
-      (vipEnabled ? 1 + vipValues[1] / 100 : 1);
-    if (
-      !Number.isInteger(investmentReferralDepth) ||
-      investmentReferralDepth < 0 ||
-      investmentReferralDepth > 4 ||
-      investmentReferralRates.some(
-        (rate) => !Number.isFinite(rate) || rate < 0 || rate > 100,
-      ) ||
-      maximumCombinedReferralRate > 100
-    ) {
-      return res.status(400).json({
-        message:
-          "Investment referral depth must be 0–4 and the combined level commissions, including VIP uplift, cannot exceed 100% of the purchase.",
       });
     }
     if (
@@ -1697,42 +2952,55 @@ router.put("/settings", async (req, res) => {
         message: "Recharge accounts must use Telebirr or CBE and valid account details.",
       });
     }
+    const settingsUpdate = {
+      minWithdrawal: settingsValues[0],
+      dailyWithdrawalLimit: withdrawalLimits[0],
+      monthlyWithdrawalLimit: withdrawalLimits[1],
+      dailyBonus: settingsValues[1],
+      platformFee: settingsValues[2],
+      taskPlanDayTimezone: normalizedTaskPlanDayTimezone.trim(),
+      agentAssignmentMode: normalizedAssignmentMode,
+      reservationDurationMinutes: normalizedReservationDuration,
+      agentRandomAuditPercentage: randomAuditPercentage,
+      agentFeeType: normalizedAgentFeeType,
+      agentFeeValueMinor: normalizedAgentFeeValueMinor,
+      agentFeeRateBasisPoints: normalizedAgentFeeRateBasisPoints,
+      agentTrustLimits: normalizedAgentTrustLimits,
+      rechargeCommissionTiers: rechargeCommissionTiers.map((tier) => ({
+        amount: Number(tier.amount),
+        bonusRate: Number(tier.bonusRate),
+        isActive: tier.isActive !== false,
+      })),
+      vipSettings: {
+        enabled: vipEnabled,
+        minimumSpend: vipValues[0],
+        taskUpliftPercent: vipValues[1],
+        storeOrderCommissionPercent: vipValues[2],
+        investmentReturnUpliftPercent: vipValues[3],
+      },
+      rechargeAccounts: rechargeAccounts.map((account) => ({
+        method: account.method,
+        accountNumber: account.accountNumber.trim(),
+        accountName: account.accountName?.trim() || "",
+        logo: account.logo || "",
+      })),
+    };
+    const settingsUnset = { investmentReferralSettings: "" };
+    if (suspensionWarningThreshold !== undefined) {
+      settingsUpdate.agentSuspensionWarningThreshold = suspensionWarningThreshold;
+    } else if (agentSuspensionWarningThreshold !== undefined) {
+      settingsUnset.agentSuspensionWarningThreshold = "";
+    }
+    if (maxCustomersPerAgent !== undefined) {
+      settingsUpdate.agentMaxCustomersPerAgent = maxCustomersPerAgent;
+    } else if (agentMaxCustomersPerAgent !== undefined) {
+      settingsUnset.agentMaxCustomersPerAgent = "";
+    }
     const settings = await SystemSetting.findOneAndUpdate(
       { key: "platform" },
       {
-        $set: {
-          minWithdrawal: settingsValues[0],
-          dailyWithdrawalLimit: withdrawalLimits[0],
-          monthlyWithdrawalLimit: withdrawalLimits[1],
-          dailyBonus: settingsValues[1],
-          platformFee: settingsValues[2],
-          rechargeCommissionTiers: rechargeCommissionTiers.map((tier) => ({
-            amount: Number(tier.amount),
-            bonusRate: Number(tier.bonusRate),
-            isActive: tier.isActive !== false,
-          })),
-          investmentReferralSettings: {
-            maxDepth: investmentReferralDepth,
-            teamA: investmentReferralRates[0],
-            teamB: investmentReferralRates[1],
-            teamC: investmentReferralRates[2],
-            teamD: investmentReferralRates[3],
-          },
-          vipSettings: {
-            enabled: vipEnabled,
-            minimumSpend: vipValues[0],
-            referralUpliftPercent: vipValues[1],
-            taskUpliftPercent: vipValues[2],
-            storeOrderCommissionPercent: vipValues[3],
-            investmentReturnUpliftPercent: vipValues[4],
-          },
-          rechargeAccounts: rechargeAccounts.map((account) => ({
-            method: account.method,
-            accountNumber: account.accountNumber.trim(),
-            accountName: account.accountName?.trim() || "",
-            logo: account.logo || "",
-          })),
-        },
+        $set: settingsUpdate,
+        $unset: settingsUnset,
       },
       { new: true, upsert: true, runValidators: true },
     );
@@ -1747,20 +3015,22 @@ router.put("/settings", async (req, res) => {
         monthlyWithdrawalLimit: withdrawalLimits[1],
         dailyBonus: settingsValues[1],
         platformFee: settingsValues[2],
-        investmentReferralSettings: {
-          maxDepth: investmentReferralDepth,
-          teamA: investmentReferralRates[0],
-          teamB: investmentReferralRates[1],
-          teamC: investmentReferralRates[2],
-          teamD: investmentReferralRates[3],
-        },
+        taskPlanDayTimezone: normalizedTaskPlanDayTimezone.trim(),
+        agentAssignmentMode: normalizedAssignmentMode,
+        reservationDurationMinutes: normalizedReservationDuration,
+        agentRandomAuditPercentage: randomAuditPercentage,
+        agentFeeType: normalizedAgentFeeType,
+        agentFeeValueMinor: normalizedAgentFeeValueMinor,
+        agentFeeRateBasisPoints: normalizedAgentFeeRateBasisPoints,
+        agentSuspensionWarningThreshold: suspensionWarningThreshold,
+        agentMaxCustomersPerAgent: maxCustomersPerAgent,
+        agentTrustLimits: normalizedAgentTrustLimits,
         vipSettings: {
           enabled: vipEnabled,
           minimumSpend: vipValues[0],
-          referralUpliftPercent: vipValues[1],
-          taskUpliftPercent: vipValues[2],
-          storeOrderCommissionPercent: vipValues[3],
-          investmentReturnUpliftPercent: vipValues[4],
+          taskUpliftPercent: vipValues[1],
+          storeOrderCommissionPercent: vipValues[2],
+          investmentReturnUpliftPercent: vipValues[3],
         },
       },
     });

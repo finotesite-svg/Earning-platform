@@ -153,6 +153,13 @@ export default function SubmissionsReview() {
                       >
                         {sub.status}
                       </span>
+                      {sub.status === "Approved" && sub.planEarningReason && Number.isFinite(sub.creditedRewardMinor) && (
+                        <p className="mt-2 text-xs text-slate-400">
+                          Credited: {(Number(sub.creditedRewardMinor) / 100).toFixed(2)} ETB
+                          {sub.planEarningReason && sub.planEarningReason !== "paid" &&
+                            ` · ${sub.planEarningReason.replace(/_/g, " ")}`}
+                        </p>
+                      )}
                     </td>
                     <td className="p-4 text-right space-x-2">
                       {sub.status === "Pending" || sub.status === "Appealed" ? (

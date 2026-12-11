@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useNavigate, Link } from "react-router-dom";
+import { useNavigate, Link, useLocation } from "react-router-dom";
 import { useAuth } from "../../context/useAuth";
 import API from "../../services/api";
 import { Phone, Lock, Eye, EyeOff, Loader2 } from "lucide-react";
@@ -13,6 +13,8 @@ export default function Login() {
 
   const { login } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
+  const registrationNotice = location.state?.registrationNotice;
 
   const handlePhoneChange = (e) => {
     let inputVal = e.target.value.replace(/\D/g, "");
@@ -64,6 +66,11 @@ export default function Login() {
         {error && (
           <div className="bg-red-500/10 border border-red-500/50 text-red-400 p-3 rounded-xl mb-6 text-sm text-center">
             {error}
+          </div>
+        )}
+        {registrationNotice && (
+          <div role="status" className="bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 p-3 rounded-xl mb-6 text-sm text-center">
+            {registrationNotice}
           </div>
         )}
 
@@ -137,9 +144,9 @@ export default function Login() {
             Forgot your password?
           </Link>
           <span className="mx-2 text-slate-600">·</span>
-          <Link to="/verify" className="text-[#00A86B] font-medium hover:underline">
+          {/* <Link to="/verify" className="text-[#00A86B] font-medium hover:underline">
             Verify phone
-          </Link>
+          </Link> */}
         </p>
 
         <p className="text-center text-slate-400 text-sm mt-6 font-normal">

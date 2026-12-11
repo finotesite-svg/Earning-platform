@@ -10,7 +10,7 @@ import {
 import Navbar from "../../components/Navbar";
 import API from "../../services/api";
 import { useAuth } from "../../context/useAuth";
-import { purchaseOrRechargeInvestment } from "../../utils/investmentPurchase";
+import { purchaseOrRechargeTaskPlan } from "../../utils/taskPlanPurchase";
 import heroImage from "../../assets/silk-road-hero.jpg";
 
 const money = (value) => `ETB ${Number(value || 0).toLocaleString(undefined, {
@@ -33,7 +33,8 @@ const defaultSiteContent = {
 export default function Home() {
   const navigate = useNavigate();
   const { user } = useAuth();
-  const [cycles, setCycles] = useState([]);
+  const [taskPlans, setTaskPlans] = useState([]);
+  const [activePlan, setActivePlan] = useState(null);
   const [storeProducts, setStoreProducts] = useState([]);
   const [purchasesEnabled, setPurchasesEnabled] = useState(false);
   const [siteContent, setSiteContent] = useState(defaultSiteContent);
@@ -50,12 +51,14 @@ export default function Home() {
       API.get("/products"),
       API.get("/marketplace/products"),
       API.get("/products/status"),
+      API.get("/products/user/my-plans"),
     ])
-      .then(([cycleResponse, storeResponse, statusResponse]) => {
+      .then(([planResponse, storeResponse, statusResponse, userPlansResponse]) => {
         if (!active) return;
-        setCycles(Array.isArray(cycleResponse.data) ? cycleResponse.data : []);
+        setTaskPlans(Array.isArray(planResponse.data) ? planResponse.data : []);
         setStoreProducts(Array.isArray(storeResponse.data) ? storeResponse.data : []);
         setPurchasesEnabled(Boolean(statusResponse.data.purchasesEnabled));
+        setActivePlan(userPlansResponse.data.activePlan || null);
       })
       .catch((requestError) => {
         if (active) {
@@ -80,11 +83,15 @@ export default function Home() {
   }, []);
 
   const handleBuyProduct = async (product) => {
+    if (activePlan) {
+      navigate("/my-plans");
+      return;
+    }
     if (!purchasesEnabled || busyProductId) return;
     setActionError("");
     setBusyProductId(product._id);
     try {
-      await purchaseOrRechargeInvestment(product, user?.balance, navigate);
+      await purchaseOrRechargeTaskPlan(product, user?.balance, navigate);
     } catch (requestError) {
       setActionError(requestError.response?.data?.message || "Unable to purchase this product.");
     } finally {
@@ -160,17 +167,23 @@ export default function Home() {
               <div>
                 <p className="text-xs font-bold uppercase tracking-[0.2em] text-emerald-700">{siteContent.heroEyebrow}</p>
                 <h2 className="mt-1 text-2xl font-extrabold">Products</h2>
-                <p className="mt-1 text-sm text-slate-600">Explore available investment cycles.</p>
+                <p className="mt-1 text-sm text-slate-600">Explore available task earning plans.</p>
               </div>
               <Link to="/investment-products" className="shrink-0 text-sm font-bold text-emerald-800 underline underline-offset-4">All products</Link>
             </div>
             <p className="mb-4 flex gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs leading-5 text-amber-900">
               <span className="font-bold">Important:</span>
-              Product figures are configured cycle terms, not guaranteed returns. Check the underlying activity and terms;.
+              Maximum earnings are caps, not automatic credits or guaranteed outcomes. Approved task work is required.
             </p>
             {!loading && !error && !purchasesEnabled && (
               <p role="status" className="mb-4 rounded-xl border border-slate-300 bg-slate-100 p-3 text-xs leading-5 text-slate-700">
-                New cycle purchases are temporarily paused while the platform validates the underlying activity.
+                New task-plan purchases are temporarily paused while the platform validates the underlying activity.
+              </p>
+            )}
+            {!loading && !error && activePlan && (
+              <p role="status" className="mb-4 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs leading-5 text-emerald-900">
+                You already have an active plan, {activePlan.productName}. New plans can be purchased after it completes.
+                <Link to="/my-plans" className="ml-1 font-bold underline">View plan</Link>
               </p>
             )}
             {actionError && (
@@ -182,20 +195,20 @@ export default function Home() {
               <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
                 {[0, 1].map((item) => <div key={item} className="h-44 animate-pulse rounded-2xl bg-white" />)}
               </div>
-            ) : cycles.length ? (
+            ) : taskPlans.length ? (
               <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-                {cycles.slice(0, 4).map((product) => (
+                {taskPlans.slice(0, 4).map((product) => (
                   <article key={product._id} className="flex gap-3 rounded-2xl border border-emerald-900/10 bg-white p-3 shadow-sm">
                     <img src={product.image} alt={product.name} className="h-28 w-28 shrink-0 rounded-xl bg-emerald-50 object-cover" loading="lazy" />
                     <div className="min-w-0 flex-1">
                       <h3 className="line-clamp-2 font-bold leading-snug">{product.name}</h3>
                       <p className="mt-1 text-lg font-extrabold text-emerald-800">{money(product.price)}</p>
-                      <p className="mt-1 text-xs text-slate-600">Configured daily credit: {money(product.dailyReturn)}</p>
-                      <p className="text-xs text-slate-600">Cycle: {product.cycleDays} days</p>
+                      <p className="mt-1 text-xs text-slate-600">Daily task cap: {money(product.dailyTaskCap)}</p>
+                      <p className="text-xs text-slate-600">Total cap: {money(product.totalCap)} · {product.durationDays} days</p>
                       <button
                         type="button"
                         onClick={() => handleBuyProduct(product)}
-                        disabled={!purchasesEnabled || Boolean(busyProductId)}
+                        disabled={!activePlan && (!purchasesEnabled || Boolean(busyProductId))}
                         className="mt-2 inline-flex items-center gap-1 rounded-lg bg-emerald-800 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-900 disabled:cursor-not-allowed disabled:bg-slate-400"
                       >
                         {busyProductId === product._id ? (
@@ -204,7 +217,7 @@ export default function Home() {
                             Processing...
                           </>
                         ) : (
-                          purchasesEnabled ? "Buy product" : "Purchases paused"
+                          activePlan ? "View active plan" : purchasesEnabled ? "Buy task plan" : "Purchases paused"
                         )}
                       </button>
                     </div>
@@ -213,7 +226,7 @@ export default function Home() {
               </div>
             ) : (
               <div className="rounded-2xl border border-dashed border-emerald-900/20 bg-white p-8 text-center text-sm text-slate-600">
-                No cycle products are currently available.
+                No task plans are currently available.
               </div>
             )}
           </section>

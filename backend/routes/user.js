@@ -8,17 +8,33 @@ const Notification = require("../models/Notification");
 const SystemSetting = require("../models/SystemSetting");
 const LedgerEntry = require("../models/LedgerEntry");
 const DepositRequest = require("../models/DepositRequest");
+const PaymentReservation = require("../models/PaymentReservation");
+const AuditLog = require("../models/AuditLog");
 const Product = require("../models/Product");
 const VipMembership = require("../models/VipMembership");
 const authMiddleware = require("../middleware/authMiddleware");
+const authorizeRoles = require("../middleware/roleMiddleware");
 const withMongoTransaction = require("../utils/withMongoTransaction");
+const {
+  listAgentPaymentOptions,
+  releaseReservation,
+  reserveAgentPayment,
+  toMinorUnits,
+} = require("../services/agentCapacity");
 const { getVipSettings, getVipSpend } = require("../services/vipMembership");
 const AuthSession = require("../models/AuthSession");
 const { clearAuthCookies } = require("../utils/authCookies");
 const { isStrongPassword, passwordPolicyMessage } = require("../utils/passwordPolicy");
+const validateBody = require("../middleware/validateBody");
+const { financialSchemas } = require("../validation/requestSchemas");
 const defaultRechargeTiers = require("../config/defaultRechargeTiers");
 const defaultSiteContent = require("../config/defaultSiteContent");
-const { isInvestmentPurchasesEnabled } = require("../config/investmentCyclePolicy");
+const { isTaskPlanPurchasesEnabled } = require("../config/investmentCyclePolicy");
+const {
+  deleteEvidence,
+  registerReceiptFingerprint,
+  storeEvidence,
+} = require("../services/receiptEvidence");
 
 router.use(authMiddleware);
 
@@ -120,7 +136,7 @@ router.patch("/me/password", async (req, res) => {
     if (!(await bcrypt.compare(currentPassword, user.password))) {
       return res.status(400).json({ message: "Current password is incorrect." });
     }
-    user.password = await bcrypt.hash(newPassword, await bcrypt.genSalt(10));
+    user.password = await bcrypt.hash(newPassword, await bcrypt.genSalt(12));
     await user.save();
     await AuthSession.updateMany(
       { userId: req.user.userId, _id: { $ne: req.user.sessionId }, revokedAt: null },
@@ -199,6 +215,74 @@ router.get("/recharge-tiers", async (req, res) => {
   }
 });
 
+router.get("/agent-payment-options", authorizeRoles("user"), async (req, res) => {
+  try {
+    const amountMinor = Number(req.query.amountMinor);
+    const page = Number(req.query.page || 1);
+    const limit = Number(req.query.limit || 20);
+    res.json(await listAgentPaymentOptions(amountMinor, page, limit));
+  } catch (error) {
+    console.error("Agent payment options error:", error);
+    res.status(500).json({ message: "Unable to load collection-agent options." });
+  }
+});
+
+router.post(
+  "/agent-payment-reservations",
+  authorizeRoles("user"),
+  validateBody(financialSchemas.agentPaymentReservation),
+  async (req, res) => {
+    try {
+      const { amountMinor, agentId } = req.body;
+      if (agentId && !mongoose.isValidObjectId(agentId)) {
+        return res.status(400).json({ message: "Invalid collection agent." });
+      }
+      const result = await reserveAgentPayment({
+        userId: req.user.userId,
+        amountMinor,
+        requestedAgentId: agentId,
+      });
+      res.status(201).json({
+        message: "Payment destination reserved. The reservation expires automatically.",
+        reservation: result.reservation,
+        agent: result.agent,
+      });
+    } catch (error) {
+      console.error("Agent payment reservation error:", error);
+      if (error.code === 11000) {
+        return res.status(409).json({
+          message: "You already have an active agent reservation. Cancel it before starting another.",
+        });
+      }
+      res.status(error.statusCode || 500).json({
+        message: error.statusCode
+          ? error.message
+          : "Unable to reserve a collection agent.",
+      });
+    }
+  },
+);
+
+router.delete("/agent-payment-reservations/:id", authorizeRoles("user"), async (req, res) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(400).json({ message: "Invalid payment reservation." });
+    }
+    await releaseReservation({
+      userId: req.user.userId,
+      reservationId: req.params.id,
+    });
+    res.json({ message: "Payment reservation cancelled and capacity released." });
+  } catch (error) {
+    console.error("Agent payment reservation cancellation error:", error);
+    res.status(error.statusCode || 500).json({
+      message: error.statusCode
+        ? error.message
+        : "Unable to cancel the payment reservation.",
+    });
+  }
+});
+
 router.get("/withdrawal-policy", async (_req, res) => {
   try {
     const settings = await SystemSetting.findOne({ key: "platform" }).select(
@@ -216,7 +300,9 @@ router.get("/withdrawal-policy", async (_req, res) => {
   }
 });
 
-router.post("/deposits", async (req, res) => {
+router.post("/deposits", validateBody(financialSchemas.deposit), async (req, res) => {
+  let evidenceAsset;
+  let evidenceCommitted = false;
   try {
     const {
       amount,
@@ -225,22 +311,23 @@ router.post("/deposits", async (req, res) => {
       paymentEvidence,
       investmentProductId,
       collectionAgentId,
+      reservationId,
     } = req.body;
     const numericAmount = Number(amount);
-    const hasInvestmentProductId =
+    const hasTaskPlanProductId =
       investmentProductId !== undefined &&
       investmentProductId !== null &&
       investmentProductId !== "";
     if (
-      hasInvestmentProductId &&
+      hasTaskPlanProductId &&
       (typeof investmentProductId !== "string" ||
         !mongoose.Types.ObjectId.isValid(investmentProductId))
     ) {
-      return res.status(400).json({ message: "Invalid investment product." });
+      return res.status(400).json({ message: "Invalid task plan." });
     }
-    if (hasInvestmentProductId && !isInvestmentPurchasesEnabled()) {
+    if (hasTaskPlanProductId && !isTaskPlanPurchasesEnabled()) {
       return res.status(503).json({
-        message: "Investment product payments are paused.",
+        message: "Task plan purchases are paused.",
       });
     }
     if (
@@ -253,6 +340,14 @@ router.post("/deposits", async (req, res) => {
       return res.status(400).json({
         message: "Enter a valid amount, payment method, and payment reference.",
       });
+    }
+    if (collectionAgentId && !reservationId) {
+      return res.status(400).json({
+        message: "Reserve an available collection agent before submitting payment evidence.",
+      });
+    }
+    if (reservationId && !mongoose.isValidObjectId(reservationId)) {
+      return res.status(400).json({ message: "Invalid payment reservation." });
     }
     if (reference.trim().length > 120) {
       return res.status(400).json({ message: "Payment reference is too long." });
@@ -272,84 +367,153 @@ router.post("/deposits", async (req, res) => {
     const tier = activeRechargeTiers(settings).find(
       (item) => Number(item.amount) === numericAmount,
     );
-    let investmentProduct = null;
-    if (hasInvestmentProductId) {
-      investmentProduct = await Product.findOne({
+    let taskPlanProduct = null;
+    if (hasTaskPlanProductId) {
+      taskPlanProduct = await Product.findOne({
         _id: investmentProductId,
         isActive: true,
-      }).select("_id name price");
-      if (!investmentProduct) {
-        return res.status(404).json({ message: "Investment product not found." });
+        taskPlanEnabled: true,
+      }).select("_id name price taskPlanPriceMinor");
+      if (!taskPlanProduct) {
+        return res.status(404).json({ message: "Task plan not found." });
       }
-      if (Number(investmentProduct.price) !== numericAmount) {
+      if (Number(taskPlanProduct.taskPlanPriceMinor) / 100 !== numericAmount) {
         return res.status(400).json({
-          message: "Recharge amount must match the current product price.",
+          message: "Recharge amount must match the current task plan price.",
         });
       }
     }
-    if (!tier && !investmentProduct) {
+    if (!tier && !taskPlanProduct) {
       return res.status(400).json({
         message: "Choose one of the configured recharge amounts.",
       });
     }
 
-    let assignedCollectionAgent = null;
-    if (collectionAgentId) {
-      if (!mongoose.isValidObjectId(collectionAgentId)) {
-        return res.status(400).json({ message: "Invalid collection agent." });
-      }
-      assignedCollectionAgent = await User.findOne({
-        _id: collectionAgentId,
-        role: "support_agent",
-        isActive: true,
-        "collectionAccount.status": "Approved",
-      }).select("_id");
-      const customer = await User.findOne({
-        _id: req.user.userId,
-        supportAgentId: collectionAgentId,
-      }).select("_id");
-      if (!assignedCollectionAgent || !customer) {
-        return res.status(400).json({
-          message: "Choose your assigned support agent with an approved collection account.",
-        });
-      }
-    }
-
     const originalReference = reference.trim();
     const normalizedReference = normalizePaymentReference(originalReference);
-    try {
-      const deposit = await DepositRequest.create({
-        userId: req.user.userId,
-        amount: numericAmount,
-        userBonus: Number((numericAmount * (tier?.bonusRate || 0) / 100).toFixed(2)),
-        bonusRate: tier?.bonusRate || 0,
-        investmentProductId: investmentProduct?._id,
-        investmentProductName: investmentProduct?.name,
-        paymentMethod,
-        ...(assignedCollectionAgent
-          ? {
-              collectionAgentId: assignedCollectionAgent._id,
-              collectionStatus: "Awaiting Collection",
-            }
-          : {}),
-        paymentEvidence,
-        reference: originalReference,
-        originalReference,
-        normalizedReference,
-      });
-      res.status(201).json({
-        message: "Deposit submitted for admin approval.",
-        deposit,
-      });
-    } catch (error) {
-      if (error.code === 11000) {
-        return res.status(409).json({
-          message: "This payment reference has already been submitted.",
-        });
-      }
-      throw error;
+    const amountMinor = toMinorUnits(numericAmount);
+    if (!amountMinor || Math.abs(numericAmount - amountMinor / 100) > 0.0000001) {
+      return res.status(400).json({ message: "Enter an amount with at most two decimal places." });
     }
+    evidenceAsset = await storeEvidence(paymentEvidence, "customer-payment");
+    const depositFields = {
+      userId: req.user.userId,
+      amount: numericAmount,
+      amountMinor,
+      userBonus: Number((numericAmount * (tier?.bonusRate || 0) / 100).toFixed(2)),
+      bonusRate: tier?.bonusRate || 0,
+      investmentProductId: taskPlanProduct?._id,
+      investmentProductName: taskPlanProduct?.name,
+      paymentMethod,
+      paymentEvidenceUrl: evidenceAsset.url,
+      paymentEvidenceStorageKey: evidenceAsset.key,
+      paymentEvidenceContentType: evidenceAsset.contentType,
+      reference: originalReference,
+      originalReference,
+      normalizedReference,
+    };
+    let deposit;
+    if (reservationId) {
+      deposit = await withMongoTransaction(async (session) => {
+        const reservation = await PaymentReservation.findOneAndUpdate(
+          {
+            _id: reservationId,
+            userId: req.user.userId,
+            status: "Reserved",
+            expiresAt: { $gt: new Date() },
+            amountMinor,
+            "collectionAccount.method": paymentMethod,
+          },
+          { $set: { status: "PaymentSubmitted" } },
+          { new: true, session },
+        );
+        if (!reservation) {
+          const error = new Error("Payment reservation expired or no longer matches this payment. Reserve an agent again.");
+          error.statusCode = 409;
+          throw error;
+        }
+        const agent = await User.findOne({
+          _id: reservation.agentId,
+          role: "support_agent",
+          isActive: true,
+          "agentProfile.status": "active",
+          "collectionAccount.status": "Approved",
+        }).select("_id").session(session);
+        if (!agent) {
+          const error = new Error("This collection agent is no longer available. Reserve another agent or use the official account.");
+          error.statusCode = 409;
+          throw error;
+        }
+        const [created] = await DepositRequest.create([{
+          ...depositFields,
+          collectionAgentId: reservation.agentId,
+          paymentReservationId: reservation._id,
+          collectionStatus: "Awaiting Collection",
+        }], { session });
+        await registerReceiptFingerprint({
+          hash: evidenceAsset.hash,
+          recordType: "customer_payment",
+          recordId: created._id,
+          agentId: reservation.agentId,
+          session,
+        });
+        reservation.depositRequestId = created._id;
+        await reservation.save({ session });
+        await AuditLog.create([{
+          actorId: req.user.userId,
+          action: "agent_deposit_payment_submitted",
+          targetType: "DepositRequest",
+          targetId: created._id,
+          details: {
+            reservationId: reservation._id,
+            agentId: reservation.agentId,
+            amountMinor,
+          },
+        }], { session });
+        return created;
+      });
+    } else {
+      deposit = await withMongoTransaction(async (session) => {
+        const [created] = await DepositRequest.create([depositFields], { session });
+        await registerReceiptFingerprint({
+          hash: evidenceAsset.hash,
+          recordType: "customer_payment",
+          recordId: created._id,
+          session,
+        });
+        return created;
+      });
+    }
+    evidenceCommitted = true;
+    res.status(201).json({
+      message: "Deposit submitted for admin approval.",
+      deposit: {
+        _id: deposit._id,
+        orderId: deposit.orderId,
+        amount: deposit.amount,
+        amountMinor: deposit.amountMinor,
+        status: deposit.status,
+        collectionStatus: deposit.collectionStatus,
+        createdAt: deposit.createdAt,
+      },
+    });
   } catch (error) {
+    if (evidenceAsset && !evidenceCommitted) {
+      try {
+        await deleteEvidence(evidenceAsset.key);
+      } catch (cleanupError) {
+        console.error("Customer receipt cleanup failed:", cleanupError.name);
+      }
+    }
+    if (error.code === 11000) {
+      return res.status(409).json({
+        message: "This payment reference or receipt image has already been submitted.",
+      });
+    }
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({ message: error.message });
+    }
+    console.error("Deposit submission error:", error.name);
     res.status(500).json({ message: "Unable to submit deposit." });
   }
 });
@@ -357,6 +521,7 @@ router.post("/deposits", async (req, res) => {
 router.get("/deposits", async (req, res) => {
   try {
     const deposits = await DepositRequest.find({ userId: req.user.userId })
+      .select("-paymentEvidence -paymentEvidenceStorageKey -paymentEvidenceUrl -collectionEvidence -collectionEvidenceStorageKey -collectionEvidenceUrl")
       .sort({ createdAt: -1 })
       .limit(100);
     res.json(deposits);
@@ -477,8 +642,7 @@ router.delete("/me/payment-accounts/:id", async (req, res) => {
 
 router.get("/referrals", async (req, res) => {
   try {
-    const userId = new mongoose.Types.ObjectId(req.user.userId);
-    const [referrals, rewards, settings, teamTree, commissionTotals] = await Promise.all([
+    const [referrals, rewards] = await Promise.all([
       Referral.find({ referrerId: req.user.userId })
         .populate("referredUserId", "name isVerified")
         .sort({ createdAt: -1 }),
@@ -486,81 +650,10 @@ router.get("/referrals", async (req, res) => {
         .sort({ createdAt: -1 })
         .limit(100)
         .select("amount createdAt reference"),
-      SystemSetting.findOne({ key: "platform" })
-        .select("investmentReferralSettings"),
-      User.aggregate([
-        { $match: { _id: userId } },
-        {
-          $graphLookup: {
-            from: User.collection.name,
-            startWith: "$_id",
-            connectFromField: "_id",
-            connectToField: "referredBy",
-            as: "teamMembers",
-            maxDepth: 3,
-            depthField: "teamDepth",
-            restrictSearchWithMatch: { role: "user" },
-          },
-        },
-        {
-          $project: {
-            teamLevels: {
-              $map: {
-                input: [0, 1, 2, 3],
-                as: "depth",
-                in: {
-                  level: { $add: ["$$depth", 1] },
-                  memberCount: {
-                    $size: {
-                      $filter: {
-                        input: "$teamMembers",
-                        as: "member",
-                        cond: { $eq: ["$$member.teamDepth", "$$depth"] },
-                      },
-                    },
-                  },
-                },
-              },
-            },
-          },
-        },
-      ]),
-      LedgerEntry.aggregate([
-        {
-          $match: {
-            userId,
-            type: "referral_bonus",
-            "reference.source": "investment_purchase",
-          },
-        },
-        {
-          $group: {
-            _id: "$reference.level",
-            amount: { $sum: "$amount" },
-          },
-        },
-      ]),
     ]);
-    const configuredDepth = Number(settings?.investmentReferralSettings?.maxDepth ?? 4);
-    const commissionSettings = settings?.investmentReferralSettings || {};
-    const countsByLevel = new Map(
-      (teamTree[0]?.teamLevels || []).map((level) => [level.level, level.memberCount]),
-    );
-    const commissionsByLevel = new Map(
-      commissionTotals.map((commission) => [commission._id, commission.amount]),
-    );
     res.json({
       referrals: referrals.map((referral) => referral.toObject()),
       rewards,
-      teamLevels: [
-        { label: "A", memberCount: countsByLevel.get(1) || 0, ratePercent: Number(commissionSettings.teamA || 0), commissionAmount: commissionsByLevel.get("A") || 0 },
-        { label: "B", memberCount: countsByLevel.get(2) || 0, ratePercent: Number(commissionSettings.teamB || 0), commissionAmount: commissionsByLevel.get("B") || 0 },
-        { label: "C", memberCount: countsByLevel.get(3) || 0, ratePercent: Number(commissionSettings.teamC || 0), commissionAmount: commissionsByLevel.get("C") || 0 },
-        { label: "D", memberCount: countsByLevel.get(4) || 0, ratePercent: Number(commissionSettings.teamD || 0), commissionAmount: commissionsByLevel.get("D") || 0 },
-      ],
-      maximumPayableDepth: Number.isInteger(configuredDepth)
-        ? Math.max(0, Math.min(configuredDepth, 4))
-        : 4,
     });
   } catch (error) {
     console.error("Referral dashboard error:", error);
@@ -594,7 +687,7 @@ router.post("/daily-claim", async (req, res) => {
             dailyStreak: { $add: [{ $ifNull: ["$dailyStreak", 0] }, 1] },
           },
         }],
-        { new: true, session },
+        { returnDocument: "after", updatePipeline: true, session },
       ).select("balance dailyStreak lastDailyClaimAt");
 
       if (!claimedUser) {
@@ -910,7 +1003,6 @@ router.get("/vip", async (req, res) => {
         ? Math.min((spend.totalSpend / vipSettings.minimumSpend) * 100, 100)
         : 0,
       commissionRates: {
-        referralUpliftPercent: vipSettings.referralUpliftPercent,
         taskUpliftPercent: vipSettings.taskUpliftPercent,
         storeOrderCommissionPercent: vipSettings.storeOrderCommissionPercent,
         investmentReturnUpliftPercent: vipSettings.investmentReturnUpliftPercent,

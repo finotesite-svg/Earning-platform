@@ -28,7 +28,6 @@ export default function Referrals() {
   const [copied, setCopied] = useState(false);
   const [referredUsers, setReferredUsers] = useState([]);
   const [rewardHistory, setRewardHistory] = useState([]);
-  const [teamLevels, setTeamLevels] = useState([]);
   const [filter, setFilter] = useState("all");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -40,7 +39,6 @@ export default function Referrals() {
         if (!active) return;
         setReferredUsers(data.referrals || []);
         setRewardHistory(data.rewards || []);
-        setTeamLevels(data.teamLevels || []);
       })
       .catch((requestError) => {
         if (active) {
@@ -94,49 +92,16 @@ export default function Referrals() {
         <div className="mx-auto max-w-7xl space-y-6">
           <header className="flex flex-wrap items-end justify-between gap-4">
             <div>
-              <p className="text-xs font-bold uppercase tracking-[0.18em] text-emerald-800">Mine / Referral team</p>
-              <h1 className="mt-1 text-3xl font-extrabold tracking-tight sm:text-4xl">My Team</h1>
+                  <p className="text-xs font-bold uppercase tracking-[0.18em] text-emerald-800">Mine / Referrals</p>
+                  <h1 className="mt-1 text-3xl font-extrabold tracking-tight sm:text-4xl">My Referrals</h1>
               <p className="mt-2 max-w-2xl text-sm text-slate-600">
-                Your referral tree is grouped by level. Commissions apply only to investment-cycle purchases and stop at the depth set by the admin.
+                    Track people who joined directly with your referral link and any purchase bonuses credited to your wallet.
               </p>
             </div>
             <Link to="/mine" className="text-sm font-semibold text-emerald-800 underline underline-offset-4">Back to Mine</Link>
           </header>
 
           {error && <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">{error}</p>}
-
-          <section aria-label="Referral commission by team level" className="overflow-hidden rounded-2xl border border-slate-100 bg-white shadow-sm">
-            <div className="border-b border-slate-100 p-4 sm:p-5">
-              <h2 className="text-lg font-bold">Team commission breakdown</h2>
-              <p className="mt-1 text-sm text-slate-500">Members, commission rates, and credits by referral level.</p>
-            </div>
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[640px] text-left text-sm">
-                <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
-                  <tr>
-                    <th scope="col" className="px-4 py-3">Metric</th>
-                    {teamLevels.map((level) => (
-                      <th scope="col" key={level.label} className="px-4 py-3 text-center">{level.label}</th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  <tr>
-                    <th scope="row" className="whitespace-nowrap px-4 py-4 font-semibold text-slate-700">Members in level</th>
-                    {teamLevels.map((level) => (
-                      <td key={level.label} className="px-4 py-4 text-center font-bold">{loading ? "—" : level.memberCount}</td>
-                    ))}
-                  </tr>
-                  <tr>
-                    <th scope="row" className="whitespace-nowrap px-4 py-4 font-semibold text-slate-700">Base purchase rate</th>
-                    {teamLevels.map((level) => (
-                      <td key={level.label} className="px-4 py-4 text-center font-semibold">{Number(level.ratePercent || 0)}%</td>
-                    ))}
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-          </section>
 
           <section className="rounded-2xl border border-emerald-100 bg-white p-5 shadow-sm">
             <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
@@ -145,7 +110,7 @@ export default function Referrals() {
                   <Share2 className="h-5 w-5 text-emerald-800" /> Invite members
                 </h2>
                 <p className="mt-1 text-sm text-slate-600">
-                  Invitees become part of Team A. Commissions are credited on investment purchases at admin-enabled levels, up to Team D.
+                  A bonus may be credited when your direct referral purchases a plan with a referral bonus configured.
                 </p>
               </div>
               {referralCode && (
@@ -182,10 +147,10 @@ export default function Referrals() {
               <div className="flex flex-wrap items-end justify-between gap-3">
                 <div>
                   <h2 className="flex items-center gap-2 text-lg font-bold">
-                    <UserCheck className="h-5 w-5 text-emerald-800" /> Team A member report
+                    <UserCheck className="h-5 w-5 text-emerald-800" /> Direct referral report
                   </h2>
                   <p className="mt-1 text-sm text-slate-500">
-                    Team A contains the members who registered directly using your referral code.
+                    This report contains only members who registered directly using your referral code.
                   </p>
                 </div>
                 <span className="text-sm text-slate-500">
@@ -264,13 +229,15 @@ export default function Referrals() {
               <h2 className="flex items-center gap-2 text-lg font-bold text-slate-900">
                 <CheckCircle2 className="h-5 w-5 text-emerald-700" /> Referral commission history
               </h2>
-              <p className="mt-1 text-sm text-slate-500">Credits and reversals already recorded in your wallet ledger.</p>
+              <p className="mt-1 text-sm text-slate-500">Direct purchase bonuses already recorded in your wallet ledger.</p>
             </div>
             {rewardHistory.length ? rewardHistory.map((entry) => (
               <div key={entry._id} className="flex flex-wrap justify-between gap-3 rounded-xl bg-slate-50 p-4 text-sm">
                 <span className="text-slate-600">
-                  {entry.reference?.source === "investment_purchase"
-                    ? `Team ${entry.reference.level} commission${entry.amount < 0 ? " reversed" : ""} · ${entry.reference.productName || "Investment product"}`
+                  {entry.reference?.source === "task_plan_purchase"
+                    ? `Direct plan purchase bonus · ${entry.reference.productName || "Task plan"}`
+                    : entry.reference?.source === "investment_purchase"
+                    ? `Legacy investment referral commission${entry.amount < 0 ? " reversed" : ""} · ${entry.reference.productName || "Investment product"}`
                     : "Legacy referral reward"}
                   {" · "}{new Date(entry.createdAt).toLocaleString()}
                 </span>
@@ -279,7 +246,7 @@ export default function Referrals() {
             )) : <p className="text-sm text-slate-500">No referral rewards have been credited yet.</p>}
           </section>
           <p className="text-center text-xs text-slate-500">
-            Investment referral commissions are based on the product purchase price and the rates set by the admin. Flagged referral links are excluded from the commission chain.
+            Referral rewards are direct-only. Flagged referral relationships are excluded from task-plan purchase bonuses.
           </p>
         </div>
       </main>

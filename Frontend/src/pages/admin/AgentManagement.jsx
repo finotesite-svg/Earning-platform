@@ -9,6 +9,8 @@ export default function AgentManagement() {
   const [financeOperators, setFinanceOperators] = useState([]);
   const [customers, setCustomers] = useState([]);
   const [reviewNotes, setReviewNotes] = useState({});
+  const [profileForms, setProfileForms] = useState({});
+  const [trustDefaults, setTrustDefaults] = useState({});
   const [loading, setLoading] = useState(true);
   const [savingId, setSavingId] = useState("");
   const [error, setError] = useState("");
@@ -24,6 +26,26 @@ export default function AgentManagement() {
       setAgents(agentResponse.data.supportAgents || []);
       setFinanceOperators(agentResponse.data.financeOperators || []);
       setCustomers(customerResponse.data || []);
+      setTrustDefaults(agentResponse.data.agentTrustLimits || {});
+      setProfileForms(Object.fromEntries(
+        (agentResponse.data.supportAgents || []).map((agent) => [agent._id, {
+          status: agent.agentProfile?.status || "limited",
+          isActive: Boolean(agent.isActive),
+          trustLevel: agent.agentProfile?.trustLevel || "new",
+          maxUnsettledAmountEtb: agent.agentProfile?.maxUnsettledAmountMinor
+            ? String(agent.agentProfile.maxUnsettledAmountMinor / 100)
+            : "",
+          settleWithinHours: agent.agentProfile?.settleWithinHours
+            ? String(agent.agentProfile.settleWithinHours)
+            : "",
+          agentFeeOverrideEnabled: Boolean(agent.agentProfile?.agentFeeOverrideEnabled),
+          agentFeeType: agent.agentProfile?.agentFeeType || "fixed",
+          agentFeeValue: agent.agentProfile?.agentFeeType === "percent"
+            ? String((agent.agentProfile.agentFeeRateBasisPoints || 0) / 100)
+            : String((agent.agentProfile?.agentFeeValueMinor || 0) / 100),
+          reason: "",
+        }]),
+      ));
     } catch (requestError) {
       setError(requestError.response?.data?.message || "Unable to load agent management data.");
     } finally {
@@ -72,6 +94,73 @@ export default function AgentManagement() {
     } finally {
       setSavingId("");
     }
+  };
+
+  const saveAgentProfile = async (agent) => {
+    const form = profileForms[agent._id] || {};
+    const limitMinor = Math.round(Number(form.maxUnsettledAmountEtb) * 100);
+    const settleWithinHours = Number(form.settleWithinHours);
+    const feeValue = Number(form.agentFeeValue);
+    const feeValueMinor = form.agentFeeType === "fixed" ? Math.round(feeValue * 100) : 0;
+    const feeRateBasisPoints = form.agentFeeType === "percent" ? Math.round(feeValue * 100) : 0;
+    if (!Number.isSafeInteger(limitMinor) || limitMinor <= 0 ||
+      !Number.isSafeInteger(settleWithinHours) || settleWithinHours <= 0 ||
+      form.agentFeeOverrideEnabled &&
+        (!Number.isFinite(feeValue) || feeValue < 0 ||
+          form.agentFeeType === "fixed" && !Number.isSafeInteger(feeValueMinor) ||
+          form.agentFeeType === "percent" &&
+            (!Number.isSafeInteger(feeRateBasisPoints) || feeRateBasisPoints > 10000))) {
+      setError("Enter a positive holding limit and a whole-hour settlement deadline.");
+      return;
+    }
+    setSavingId(agent._id);
+    setError("");
+    setNotice("");
+    try {
+      const { data } = await API.patch(`/admin/agents/${agent._id}/profile`, {
+        status: form.status,
+        isActive: form.isActive,
+        trustLevel: form.trustLevel,
+        maxUnsettledAmountMinor: limitMinor,
+        settleWithinHours,
+        agentFeeOverrideEnabled: Boolean(form.agentFeeOverrideEnabled),
+        agentFeeType: form.agentFeeType,
+        agentFeeValueMinor: feeValueMinor,
+        agentFeeRateBasisPoints: feeRateBasisPoints,
+        reason: form.reason,
+      });
+      setAgents((current) => current.map((item) => item._id === agent._id ? data.agent : item));
+      setNotice(data.message);
+    } catch (requestError) {
+      setError(requestError.response?.data?.message || "Unable to update agent capacity.");
+    } finally {
+      setSavingId("");
+    }
+  };
+
+  const updateProfileField = (agentId, field, value) => {
+    setProfileForms((current) => {
+      const currentForm = current[agentId] || {};
+      if (field === "trustLevel" && trustDefaults[value]) {
+        return {
+          ...current,
+          [agentId]: {
+            ...currentForm,
+            trustLevel: value,
+            maxUnsettledAmountEtb: trustDefaults[value].maxUnsettledAmountMinor
+              ? String(trustDefaults[value].maxUnsettledAmountMinor / 100)
+              : currentForm.maxUnsettledAmountEtb,
+            settleWithinHours: trustDefaults[value].settleWithinHours
+              ? String(trustDefaults[value].settleWithinHours)
+              : currentForm.settleWithinHours,
+          },
+        };
+      }
+      return {
+        ...current,
+        [agentId]: { ...currentForm, [field]: value },
+      };
+    });
   };
 
   return (
@@ -189,12 +278,106 @@ export default function AgentManagement() {
         <section className="grid gap-4 md:grid-cols-2">
           <article className="rounded-2xl border border-slate-700/50 bg-[#1C2541] p-5">
             <h2 className="flex items-center gap-2 font-bold text-white"><Users className="h-5 w-5 text-emerald-400" /> Support agents ({agents.length})</h2>
-            <p className="mt-2 text-sm text-slate-400">Agents have access only to assigned tickets and deposit collection tasks.</p>
+            <p className="mt-2 text-sm text-slate-400">Set a trust level and its default capacity before activating collections. Collection accounts must also be approved.</p>
             {agents.map((agent) => (
-              <p key={agent._id} className="mt-3 text-sm text-slate-300">
-                {agent.name} · {agent.collectionAccount?.status || "No collection account"}
-                {agent.telegramUsername ? ` · @${agent.telegramUsername}` : ""}
-              </p>
+              <div key={agent._id} className="mt-4 rounded-xl border border-slate-700/60 bg-[#0B132B] p-4">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <p className="font-semibold text-white">{agent.name} · {agent.phone}</p>
+                    <p className="text-xs text-slate-400">
+                      Account: {agent.collectionAccount?.status || "not submitted"} · Account active: {agent.isActive ? "yes" : "no"}
+                    </p>
+                    <p className="text-xs text-slate-400">
+                      Overdue warnings: {agent.agentProfile?.overdueWarningCount || 0}
+                    </p>
+                    <p className="mt-1 text-xs text-slate-400">
+                      Reserved {((agent.agentProfile?.pendingAmountMinor || 0) / 100).toFixed(2)} ETB · Unsettled {((agent.agentProfile?.unsettledAmountMinor || 0) / 100).toFixed(2)} ETB
+                    </p>
+                  </div>
+                  <span className="rounded-full bg-slate-700 px-2 py-1 text-xs font-bold capitalize">{agent.agentProfile?.status || "limited"}</span>
+                </div>
+                <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                  <label className="flex items-center gap-2 text-xs text-slate-300">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(profileForms[agent._id]?.isActive)}
+                      onChange={(event) => updateProfileField(agent._id, "isActive", event.target.checked)}
+                    />
+                    Account enabled
+                  </label>
+                  <label className="text-xs text-slate-400">
+                    Status
+                    <select value={profileForms[agent._id]?.status || "limited"} onChange={(event) => updateProfileField(agent._id, "status", event.target.value)} className="mt-1 w-full rounded-lg border border-slate-700 bg-[#1C2541] px-2 py-2 text-white">
+                      <option value="active">Active</option>
+                      <option value="limited">Limited</option>
+                      <option value="suspended">Suspended</option>
+                    </select>
+                  </label>
+                  <label className="text-xs text-slate-400">
+                    Trust level
+                    <select value={profileForms[agent._id]?.trustLevel || "new"} onChange={(event) => updateProfileField(agent._id, "trustLevel", event.target.value)} className="mt-1 w-full rounded-lg border border-slate-700 bg-[#1C2541] px-2 py-2 text-white">
+                      <option value="new">New</option>
+                      <option value="standard">Standard</option>
+                      <option value="trusted">Trusted</option>
+                    </select>
+                  </label>
+                  <label className="text-xs text-slate-400">
+                    Max unsettled (ETB)
+                    <input type="number" min="0.01" step="0.01" value={profileForms[agent._id]?.maxUnsettledAmountEtb || ""} onChange={(event) => updateProfileField(agent._id, "maxUnsettledAmountEtb", event.target.value)} className="mt-1 w-full rounded-lg border border-slate-700 bg-[#1C2541] px-2 py-2 text-white" />
+                  </label>
+                  <label className="text-xs text-slate-400">
+                    Settle within (hours)
+                    <input type="number" min="1" max="720" step="1" value={profileForms[agent._id]?.settleWithinHours || ""} onChange={(event) => updateProfileField(agent._id, "settleWithinHours", event.target.value)} className="mt-1 w-full rounded-lg border border-slate-700 bg-[#1C2541] px-2 py-2 text-white" />
+                  </label>
+                </div>
+                <div className="mt-3 grid gap-3 sm:grid-cols-3">
+                  <label className="flex items-center gap-2 text-xs text-slate-300">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(profileForms[agent._id]?.agentFeeOverrideEnabled)}
+                      onChange={(event) => updateProfileField(agent._id, "agentFeeOverrideEnabled", event.target.checked)}
+                    />
+                    Override default agent fee
+                  </label>
+                  <label className="text-xs text-slate-400">
+                    Fee type
+                    <select
+                      value={profileForms[agent._id]?.agentFeeType || "fixed"}
+                      onChange={(event) => updateProfileField(agent._id, "agentFeeType", event.target.value)}
+                      className="mt-1 w-full rounded-lg border border-slate-700 bg-[#1C2541] px-2 py-2 text-white"
+                    >
+                      <option value="fixed">Fixed ETB per collection</option>
+                      <option value="percent">Percent of collection</option>
+                    </select>
+                  </label>
+                  <label className="text-xs text-slate-400">
+                    {profileForms[agent._id]?.agentFeeType === "percent" ? "Fee percentage" : "Fixed fee (ETB)"}
+                    <input
+                      type="number"
+                      min="0"
+                      max={profileForms[agent._id]?.agentFeeType === "percent" ? "100" : undefined}
+                      step="0.01"
+                      value={profileForms[agent._id]?.agentFeeValue ?? "0"}
+                      onChange={(event) => updateProfileField(agent._id, "agentFeeValue", event.target.value)}
+                      disabled={!profileForms[agent._id]?.agentFeeOverrideEnabled}
+                      className="mt-1 w-full rounded-lg border border-slate-700 bg-[#1C2541] px-2 py-2 text-white disabled:opacity-50"
+                    />
+                  </label>
+                </div>
+                <label className="mt-3 block text-xs text-slate-400">
+                  Reason for suspension or reactivation
+                  <input
+                    value={profileForms[agent._id]?.reason || ""}
+                    onChange={(event) => updateProfileField(agent._id, "reason", event.target.value)}
+                    maxLength={500}
+                    className="mt-1 w-full rounded-lg border border-slate-700 bg-[#1C2541] px-3 py-2 text-white"
+                    placeholder="Required when suspending or reactivating"
+                  />
+                </label>
+                <button type="button" disabled={savingId === agent._id} onClick={() => saveAgentProfile(agent)} className="mt-3 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-bold text-white disabled:opacity-50">
+                  Save capacity profile
+                </button>
+              </div>
             ))}
           </article>
           <article className="rounded-2xl border border-slate-700/50 bg-[#1C2541] p-5">

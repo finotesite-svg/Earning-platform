@@ -2,11 +2,21 @@ const rateLimit = require("express-rate-limit");
 
 const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 15, // 15 requests per window
+  max: 15,
   message: "Too many authentication attempts. Please try again later.",
   standardHeaders: true,
   legacyHeaders: false,
-  skip: (req) => req.method === "GET" && req.path === "/csrf",
+  skip: (req) =>
+    (req.method === "GET" && req.path === "/csrf") ||
+    (req.method === "POST" && req.path === "/refresh"),
+});
+
+const refreshLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 60,
+  message: "Too many session refresh requests. Please try again later.",
+  standardHeaders: true,
+  legacyHeaders: false,
 });
 
 const withdrawalLimiter = rateLimit({
@@ -26,4 +36,4 @@ const verificationLimiter = rateLimit({
   legacyHeaders: false,
 });
 
-module.exports = { authLimiter, withdrawalLimiter, verificationLimiter };
+module.exports = { authLimiter, refreshLimiter, withdrawalLimiter, verificationLimiter };

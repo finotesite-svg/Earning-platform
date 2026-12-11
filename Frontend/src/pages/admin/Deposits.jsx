@@ -4,18 +4,26 @@ import Navbar from "../../components/Navbar";
 
 export default function Deposits() {
   const [deposits, setDeposits] = useState([]);
+  const [pagination, setPagination] = useState({ page: 1, limit: 20, total: 0, pages: 1 });
   const [verificationNotes, setVerificationNotes] = useState({});
+  const [secondReviewNotes, setSecondReviewNotes] = useState({});
+  const [feeReversalReasons, setFeeReversalReasons] = useState({});
   const [evidenceChecks, setEvidenceChecks] = useState({});
+  const [savingSecondReviewId, setSavingSecondReviewId] = useState("");
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
 
   const load = useCallback(async () => {
     try {
-      const { data } = await API.get("/admin/deposits");
-      setDeposits(data);
+      const { data } = await API.get(
+        `/admin/deposits?page=${pagination.page}&limit=${pagination.limit}`,
+      );
+      setDeposits(data.deposits || []);
+      setPagination(data.pagination || { page: 1, limit: 20, total: 0, pages: 1 });
     } catch (requestError) {
       setError(requestError.response?.data?.message || "Unable to load payments.");
     }
-  }, []);
+  }, [pagination.limit, pagination.page]);
 
   useEffect(() => {
     load();
@@ -46,6 +54,44 @@ export default function Deposits() {
     }
   };
 
+  const secondReview = async (deposit) => {
+    const note = (secondReviewNotes[deposit._id] || "").trim();
+    if (note.length < 5) {
+      setError("Enter a second-review note of at least five characters.");
+      return;
+    }
+    setError("");
+    setNotice("");
+    setSavingSecondReviewId(deposit._id);
+    try {
+      await API.patch(`/admin/deposits/${deposit._id}/second-review`, { note });
+      await load();
+    } catch (requestError) {
+      setError(requestError.response?.data?.message || "Unable to complete second review.");
+    } finally {
+      setSavingSecondReviewId("");
+    }
+  };
+
+  const reverseAgentFee = async (deposit) => {
+    const reason = (feeReversalReasons[deposit._id] || "").trim();
+    if (reason.length < 5) {
+      setError("Enter a fee-reversal reason of at least five characters.");
+      return;
+    }
+    setError("");
+    setSavingSecondReviewId(deposit._id);
+    try {
+      const { data } = await API.patch(`/admin/deposits/${deposit._id}/fee-reversal`, { reason });
+      setNotice(data.message);
+      await load();
+    } catch (requestError) {
+      setError(requestError.response?.data?.message || "Unable to reverse the agent fee.");
+    } finally {
+      setSavingSecondReviewId("");
+    }
+  };
+
   return (
     <>
       <Navbar />
@@ -56,7 +102,11 @@ export default function Deposits() {
             Verify the actual transfer evidence and record what you checked before crediting a wallet.
           </p>
         </header>
-        {error && <p role="alert" className="rounded-xl bg-red-500/10 p-4 text-red-300">{error}</p>}
+        {(error || notice) && (
+          <p role={error ? "alert" : "status"} className={`rounded-xl p-4 ${error ? "bg-red-500/10 text-red-300" : "bg-emerald-500/10 text-emerald-300"}`}>
+            {error || notice}
+          </p>
+        )}
         <section className="overflow-x-auto rounded-2xl border border-slate-700/50 bg-[#1C2541] p-6">
           <table className="w-full min-w-[1100px] text-left text-sm">
             <thead>
@@ -104,16 +154,16 @@ export default function Deposits() {
                           {deposit.settlementId && ` · settlement ${deposit.settlementId.status}`}
                         </span>
                       )}
-                      {deposit.collectionEvidence && (
-                        <a href={deposit.collectionEvidence} target="_blank" rel="noreferrer" className="mt-1 block text-xs text-emerald-300 underline">
+                      {deposit.hasCollectionEvidence && (
+                        <a href={`${API.defaults.baseURL}/admin/deposits/${deposit._id}/evidence/collection`} target="_blank" rel="noreferrer" className="mt-1 block text-xs text-emerald-300 underline">
                           Open agent collection evidence
                         </a>
                       )}
                     </td>
                     <td className="p-3">
-                      {deposit.paymentEvidence ? (
+                      {deposit.hasPaymentEvidence ? (
                         <a
-                          href={deposit.paymentEvidence}
+                          href={`${API.defaults.baseURL}/admin/deposits/${deposit._id}/evidence/payment`}
                           target="_blank"
                           rel="noreferrer"
                           className="text-emerald-300 underline"
@@ -129,12 +179,37 @@ export default function Deposits() {
                       <span className="block text-xs text-slate-400">
                         +{Number(deposit.referralCommission || 0).toFixed(2)} referral
                       </span>
+                      {deposit.agentFeeMinor !== undefined && (
+                        <span className="mt-1 block text-xs text-sky-300">
+                          Agent fee {(deposit.agentFeeMinor / 100).toFixed(2)} ETB
+                          {deposit.agentFeeReversedAt ? " · reversed" : ""}
+                        </span>
+                      )}
                     </td>
                     <td className="p-3">
                       {deposit.status}
                       {deposit.status === "Pending" && (
                         <span className={`mt-1 block text-xs ${ageHours >= 24 ? "text-rose-300" : "text-amber-300"}`}>
                           Waiting {ageHours}h
+                        </span>
+                      )}
+                      {deposit.adminCollectionReviewRequired && (
+                        <span className="mt-2 block rounded bg-amber-500/10 p-2 text-xs text-amber-200">
+                          Admin reconciliation required
+                          {deposit.adminCollectionReviewReason && (
+                            <span className="mt-1 block">{deposit.adminCollectionReviewReason}</span>
+                          )}
+                        </span>
+                      )}
+                      {deposit.statementMatchStatus && (
+                        <span className={`mt-2 block text-xs ${deposit.statementMatchStatus === "matched" ? "text-emerald-300" : "text-amber-300"}`}>
+                          Statement {deposit.statementMatchStatus}
+                        </span>
+                      )}
+                      {deposit.secondReviewRequired && (
+                        <span className={`mt-2 block rounded p-2 text-xs ${deposit.secondReviewAt ? "bg-emerald-500/10 text-emerald-200" : "bg-amber-500/10 text-amber-200"}`}>
+                          {deposit.secondReviewAt ? "Second review complete" : "Additional independent review required"}
+                          {deposit.secondReviewNote && <span className="mt-1 block">{deposit.secondReviewNote}</span>}
                         </span>
                       )}
                     </td>
@@ -168,6 +243,30 @@ export default function Deposits() {
                           {deposit.evidenceChecked && <span className="block text-emerald-300">Evidence confirmed</span>}
                         </span>
                       )}
+                      {deposit.secondReviewRequired && !deposit.secondReviewAt && (
+                        <textarea
+                          value={secondReviewNotes[deposit._id] || ""}
+                          maxLength={500}
+                          onChange={(event) => setSecondReviewNotes((current) => ({
+                            ...current,
+                            [deposit._id]: event.target.value,
+                          }))}
+                          placeholder="Independent second-review note"
+                          className="mt-2 min-h-16 w-56 rounded-lg border border-slate-700 bg-[#0B132B] p-2 text-xs text-white placeholder-slate-500"
+                        />
+                      )}
+                      {deposit.agentFeeMinor > 0 && !deposit.agentFeeReversedAt && (
+                        <textarea
+                          value={feeReversalReasons[deposit._id] || ""}
+                          maxLength={500}
+                          onChange={(event) => setFeeReversalReasons((current) => ({
+                            ...current,
+                            [deposit._id]: event.target.value,
+                          }))}
+                          placeholder="Reason to claw back agent fee"
+                          className="mt-2 min-h-16 w-56 rounded-lg border border-slate-700 bg-[#0B132B] p-2 text-xs text-white placeholder-slate-500"
+                        />
+                      )}
                     </td>
                     <td className="p-3">
                       {deposit.status === "Pending" && (
@@ -193,6 +292,31 @@ export default function Deposits() {
                           </button>
                         </div>
                       )}
+                      {deposit.status === "Approved" &&
+                        deposit.secondReviewRequired &&
+                        !deposit.secondReviewAt && (
+                          <button
+                            type="button"
+                            onClick={() => secondReview(deposit)}
+                            disabled={savingSecondReviewId === deposit._id}
+                            className="rounded-lg bg-amber-500/20 px-3 py-2 text-xs text-amber-200 disabled:opacity-50"
+                          >
+                            {savingSecondReviewId === deposit._id ? "Saving…" : "Complete second review"}
+                          </button>
+                        )}
+                      {deposit.status === "Approved" &&
+                        deposit.collectionStatus === "Settled" &&
+                        deposit.agentFeeMinor > 0 &&
+                        !deposit.agentFeeReversedAt && (
+                          <button
+                            type="button"
+                            onClick={() => reverseAgentFee(deposit)}
+                            disabled={savingSecondReviewId === deposit._id}
+                            className="mt-2 rounded-lg bg-rose-500/15 px-3 py-2 text-xs text-rose-300 disabled:opacity-50"
+                          >
+                            Claw back agent fee
+                          </button>
+                        )}
                     </td>
                   </tr>
                 );
@@ -200,6 +324,27 @@ export default function Deposits() {
             </tbody>
           </table>
           {!deposits.length && <p className="p-8 text-center text-slate-400">No recharge payments found.</p>}
+          {pagination.pages > 1 && (
+            <div className="flex items-center justify-between border-t border-slate-700 p-3 text-sm">
+              <button
+                type="button"
+                disabled={pagination.page <= 1}
+                onClick={() => setPagination((current) => ({ ...current, page: current.page - 1 }))}
+                className="rounded-lg border border-slate-600 px-3 py-2 font-semibold disabled:opacity-50"
+              >
+                Previous
+              </button>
+              <span>Page {pagination.page} of {pagination.pages} · {pagination.total} payments</span>
+              <button
+                type="button"
+                disabled={pagination.page >= pagination.pages}
+                onClick={() => setPagination((current) => ({ ...current, page: current.page + 1 }))}
+                className="rounded-lg border border-slate-600 px-3 py-2 font-semibold disabled:opacity-50"
+              >
+                Next
+              </button>
+            </div>
+          )}
         </section>
       </main>
     </>

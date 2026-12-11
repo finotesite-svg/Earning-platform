@@ -14,9 +14,8 @@ router.get("/telegram/status", async (req, res) => {
   try {
     const user = await User.findById(req.user.userId)
       .select("telegramUsername telegramConnectedAt supportAgentId")
-      .populate("supportAgentId", "name phone telegramUsername collectionAccount");
+      .populate("supportAgentId", "name phone telegramUsername");
     if (!user) return res.status(404).json({ message: "User not found." });
-    const account = user.supportAgentId?.collectionAccount;
     res.json({
       configured: Boolean(
         process.env.TELEGRAM_BOT_USERNAME &&
@@ -33,11 +32,6 @@ router.get("/telegram/status", async (req, res) => {
         name: user.supportAgentId.name,
         phone: user.supportAgentId.phone,
         telegramUsername: user.supportAgentId.telegramUsername || "",
-        collectionAccount: account?.status === "Approved" ? {
-          method: account.method,
-          accountNumber: account.accountNumber,
-          accountName: account.accountName,
-        } : null,
       } : null,
     });
   } catch (error) {

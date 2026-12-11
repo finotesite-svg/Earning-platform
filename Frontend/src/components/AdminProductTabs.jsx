@@ -1,7 +1,7 @@
 import { NavLink } from "react-router-dom";
 
 const productSections = [
-  { to: "/admin/products", label: "Investment cycles", end: true },
+  { to: "/admin/products", label: "Task plans", end: true },
   { to: "/admin/store-products", label: "Store catalog", end: true },
 ];
 

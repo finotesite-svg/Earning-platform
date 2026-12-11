@@ -200,8 +200,7 @@ export default function Mine() {
                 <div className="mt-2 h-2 overflow-hidden rounded-full bg-white/15">
                   <div className="h-full rounded-full bg-amber-300 transition-all" style={{ width: `${vip.progressPercent}%` }} />
                 </div>
-                <div className="mt-3 grid grid-cols-2 gap-2 text-xs text-emerald-50 sm:grid-cols-4">
-                  <span>Referral +{vip.commissionRates?.referralUpliftPercent || 0}%</span>
+                <div className="mt-3 grid grid-cols-2 gap-2 text-xs text-emerald-50 sm:grid-cols-3">
                   <span>Task +{vip.commissionRates?.taskUpliftPercent || 0}%</span>
                   <span>Store cashback {vip.commissionRates?.storeOrderCommissionPercent || 0}%</span>
                   <span>Cycle uplift +{vip.commissionRates?.investmentReturnUpliftPercent || 0}%</span>

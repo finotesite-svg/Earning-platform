@@ -8,6 +8,8 @@ const PaymentEvent = require("../models/PaymentEvent");
 const authMiddleware = require("../middleware/authMiddleware");
 const { withdrawalLimiter } = require("../middleware/rateLimitMiddleware");
 const withMongoTransaction = require("../utils/withMongoTransaction");
+const validateBody = require("../middleware/validateBody");
+const { financialSchemas } = require("../validation/requestSchemas");
 
 function getAddisDateStarts(now) {
   const parts = new Intl.DateTimeFormat("en-CA", {
@@ -24,7 +26,12 @@ function getAddisDateStarts(now) {
 }
 
 // Request withdrawal
-router.post("/request", withdrawalLimiter, authMiddleware, async (req, res) => {
+router.post(
+  "/request",
+  withdrawalLimiter,
+  authMiddleware,
+  validateBody(financialSchemas.withdrawal),
+  async (req, res) => {
   try {
     const { amount, paymentMethod, accountNumber } = req.body;
     const parsedAmount = Number(amount);
@@ -52,6 +59,17 @@ router.post("/request", withdrawalLimiter, authMiddleware, async (req, res) => {
       if (previous) {
         const currentUser = await User.findById(userId).select("balance").session(session);
         return { withdrawal: previous, balance: currentUser?.balance ?? 0, replayed: true };
+      }
+      const currentUser = await User.findById(userId).select("isVerified").session(session);
+      if (!currentUser) {
+        const error = new Error("User not found.");
+        error.statusCode = 404;
+        throw error;
+      }
+      if (!currentUser.isVerified) {
+        const error = new Error("Verify your phone number before requesting a withdrawal.");
+        error.statusCode = 403;
+        throw error;
       }
       const approvedAccount = await User.findOne({
         _id: userId,
@@ -197,7 +215,8 @@ router.post("/request", withdrawalLimiter, authMiddleware, async (req, res) => {
       message: error.statusCode ? error.message : "Unable to submit the withdrawal request.",
     });
   }
-});
+  },
+);
 
 // Get user's withdrawal history
 router.get("/my-requests", authMiddleware, async (req, res) => {

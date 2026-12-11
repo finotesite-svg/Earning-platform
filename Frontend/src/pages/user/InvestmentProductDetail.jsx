@@ -3,9 +3,10 @@ import { useParams, useNavigate, Link } from "react-router-dom";
 import Navbar from "../../components/Navbar";
 import API from "../../services/api";
 import { useAuth } from "../../context/useAuth";
+import { purchaseOrRechargeTaskPlan } from "../../utils/taskPlanPurchase";
 import { 
   TrendingUp, Clock, DollarSign, AlertTriangle, 
-  CheckCircle, ArrowLeft, Loader2 
+  ArrowLeft, Loader2
 } from "lucide-react";
 
 export default function InvestmentProductDetail() {
@@ -13,17 +14,22 @@ export default function InvestmentProductDetail() {
   const navigate = useNavigate();
   const { user } = useAuth();
   const [product, setProduct] = useState(null);
+  const [activePlan, setActivePlan] = useState(null);
   const [purchasesEnabled, setPurchasesEnabled] = useState(false);
   const [loading, setLoading] = useState(true);
   const [investing, setInvesting] = useState(false);
   const [error, setError] = useState("");
-  const [message, setMessage] = useState("");
 
   useEffect(() => {
-    Promise.all([API.get(`/products/${id}`), API.get("/products/status")])
-      .then(([productResponse, statusResponse]) => {
+    Promise.all([
+      API.get(`/products/${id}`),
+      API.get("/products/status"),
+      API.get("/products/user/my-plans"),
+    ])
+      .then(([productResponse, statusResponse, plansResponse]) => {
         setProduct(productResponse.data);
         setPurchasesEnabled(Boolean(statusResponse.data.purchasesEnabled));
+        setActivePlan(plansResponse.data.activePlan || null);
       })
       .catch((err) => {
         setError(err.response?.data?.message || "Unable to load product.");
@@ -34,16 +40,11 @@ export default function InvestmentProductDetail() {
   }, [id]);
 
   const handleInvest = async () => {
-    setMessage("");
     setError("");
     setInvesting(true);
 
     try {
-      const response = await API.post(`/products/${id}/invest`);
-      setMessage(response.data.message);
-      setTimeout(() => {
-        navigate("/my-investments");
-      }, 2000);
+      await purchaseOrRechargeTaskPlan(product, user?.balance, navigate);
     } catch (err) {
       setError(err.response?.data?.message || "Unable to complete investment.");
     } finally {
@@ -126,7 +127,7 @@ export default function InvestmentProductDetail() {
               </p>
 
               {/* Stats Grid */}
-              <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-8">
+              <div className="mb-8 grid grid-cols-2 gap-4 md:grid-cols-3">
                 <div className="rounded-xl border border-emerald-100 bg-emerald-50 p-4">
                   <div className="flex items-center gap-2 mb-2">
                     <DollarSign className="h-5 w-5 text-emerald-700" />
@@ -140,33 +141,60 @@ export default function InvestmentProductDetail() {
                 <div className="rounded-xl border border-emerald-100 bg-emerald-50 p-4">
                   <div className="flex items-center gap-2 mb-2">
                     <TrendingUp className="h-5 w-5 text-emerald-700" />
-                    <span className="text-sm text-slate-500">Configured daily credit</span>
+                    <span className="text-sm text-slate-500">Daily task cap</span>
                   </div>
                   <p className="text-xl font-bold text-emerald-800">
-                    {product.dailyReturn.toFixed(2)} ETB
+                    {Number(product.dailyTaskCap || 0).toFixed(2)} ETB
                   </p>
                 </div>
 
                 <div className="rounded-xl border border-emerald-100 bg-emerald-50 p-4">
                   <div className="flex items-center gap-2 mb-2">
                     <Clock className="h-5 w-5 text-emerald-700" />
-                    <span className="text-sm text-slate-500">Cycle period</span>
+                    <span className="text-sm text-slate-500">Plan duration</span>
                   </div>
                   <p className="text-xl font-bold text-emerald-800">
-                    {product.cycleDays} Days
+                    {product.durationDays} Days
                   </p>
                 </div>
 
                 <div className="rounded-xl border border-emerald-100 bg-emerald-50 p-4">
                   <div className="flex items-center gap-2 mb-2">
                     <DollarSign className="h-5 w-5 text-emerald-700" />
-                  <span className="text-sm text-slate-500">Total configured cycle credits</span>
+                  <span className="text-sm text-slate-500">Maximum task earnings</span>
                   </div>
                   <p className="text-xl font-bold text-emerald-800">
-                  {Number(product.totalRevenue).toLocaleString(undefined, {
+                  {Number(product.totalCap || 0).toLocaleString(undefined, {
                     minimumFractionDigits: 2,
                     maximumFractionDigits: 2,
                   })} ETB
+                  </p>
+                </div>
+                <div className="rounded-xl border border-emerald-100 bg-emerald-50 p-4">
+                  <div className="mb-2 flex items-center gap-2">
+                    <TrendingUp className="h-5 w-5 text-emerald-700" />
+                    <span className="text-sm text-slate-500">Reward multiplier</span>
+                  </div>
+                  <p className="text-xl font-bold text-emerald-800">{Number(product.rewardMultiplier || 1)}×</p>
+                </div>
+                <div className="rounded-xl border border-emerald-100 bg-emerald-50 p-4">
+                  <div className="mb-2 flex items-center gap-2">
+                    <Clock className="h-5 w-5 text-emerald-700" />
+                    <span className="text-sm text-slate-500">Approved task limit</span>
+                  </div>
+                  <p className="text-xl font-bold text-emerald-800">{product.maxTasksPerDay || "No limit"}{product.maxTasksPerDay ? " / day" : ""}</p>
+                </div>
+                <div className="rounded-xl border border-emerald-100 bg-emerald-50 p-4">
+                  <div className="mb-2 flex items-center gap-2">
+                    <DollarSign className="h-5 w-5 text-emerald-700" />
+                    <span className="text-sm text-slate-500">Direct referral bonus</span>
+                  </div>
+                  <p className="text-xl font-bold text-emerald-800">
+                    {product.referralBonusType === "percent"
+                      ? `${Number(product.referralBonusValue || 0)}%`
+                      : product.referralBonusType === "fixed"
+                        ? `${Number(product.referralBonusValue || 0).toFixed(2)} ETB`
+                        : "None"}
                   </p>
                 </div>
               </div>
@@ -178,8 +206,8 @@ export default function InvestmentProductDetail() {
                   <div>
                     <p className="mb-2 font-semibold text-amber-900">Important Notice</p>
                     <p className="mb-3 text-sm text-slate-700">
-                      Your wallet is charged immediately. The listed credits are configured terms, not verified profits or guaranteed outcomes.
-                      The scheduled total does not include repayment of the purchase amount.
+                      Your wallet is charged immediately. Earnings are not automatic: you must complete tasks and receive admin approval.
+                      Daily and total amounts are ceilings, not guaranteed outcomes.
                     </p>
                     <div className="mb-3 rounded-lg border border-amber-200 bg-white/70 p-3 text-sm">
                       <p className="font-semibold text-slate-900">Underlying activity</p>
@@ -213,13 +241,6 @@ export default function InvestmentProductDetail() {
               </div>
 
               {/* Messages */}
-              {message && (
-                <div className="mb-6 flex items-center gap-3 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-emerald-800">
-                  <CheckCircle className="w-5 h-5 flex-shrink-0" />
-                  <p>{message}</p>
-                </div>
-              )}
-
               {error && (
                 <div className="mb-6 rounded-xl border border-rose-200 bg-rose-50 p-4 text-rose-800">
                   {error}
@@ -230,8 +251,12 @@ export default function InvestmentProductDetail() {
               <div className="flex gap-4">
                 {!purchasesEnabled ? (
                   <div role="status" className="w-full rounded-xl border border-slate-300 bg-slate-100 p-4 text-center text-sm text-slate-700">
-                    New investment purchases are paused pending validation of the underlying activity and product terms.
+                    New task-plan purchases are paused pending validation of the underlying activity and product terms.
                   </div>
+                ) : activePlan ? (
+                  <Link to="/my-plans" className="flex-1 rounded-xl bg-emerald-800 py-4 text-center font-bold text-white shadow-sm transition hover:bg-emerald-900">
+                    View active plan
+                  </Link>
                 ) : hasEnoughBalance ? (
                   <button
                     onClick={handleInvest}
@@ -244,7 +269,7 @@ export default function InvestmentProductDetail() {
                         Processing...
                       </>
                     ) : (
-                      <>Purchase cycle</>
+                      <>Purchase task plan</>
                     )}
                   </button>
                 ) : (
@@ -252,7 +277,7 @@ export default function InvestmentProductDetail() {
                     to="/recharge"
                     className="flex-1 rounded-xl bg-emerald-800 py-4 text-center font-bold text-white shadow-sm transition hover:bg-emerald-900"
                   >
-                    Recharge to Invest
+                    Recharge to Purchase
                   </Link>
                 )}
               </div>

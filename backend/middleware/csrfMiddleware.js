@@ -1,9 +1,9 @@
 const crypto = require("node:crypto");
-const { jwtSecret } = require("../config/auth");
+const { csrfSecret } = require("../config/auth");
 const { csrfCookie, getRequestCookie } = require("../utils/authCookies");
 
 function sign(nonce) {
-  return crypto.createHmac("sha256", jwtSecret).update(nonce).digest("base64url");
+  return crypto.createHmac("sha256", csrfSecret).update(nonce).digest("base64url");
 }
 
 function createCsrfToken() {

@@ -9,6 +9,9 @@ const referralSchema = new mongoose.Schema({
   qualifiedAt: { type: Date },
   status: { type: String, enum: ['Active', 'Flagged'], default: 'Active' },
   fraudFlags: [{ type: String }],
+  reviewedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+  reviewedAt: { type: Date },
+  reviewNote: { type: String, trim: true, maxlength: 500 },
 }, { timestamps: true });
 
 module.exports = mongoose.model('Referral', referralSchema);

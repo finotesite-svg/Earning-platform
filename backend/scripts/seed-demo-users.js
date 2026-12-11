@@ -31,7 +31,7 @@ async function seedDemoUsers() {
   await mongoose.connect(mongoUri, { dbName: "earning_platform" });
 
   for (const demoUser of demoUsers) {
-    const password = await bcrypt.hash(demoUser.password, 10);
+    const password = await bcrypt.hash(demoUser.password, 12);
     await User.findOneAndUpdate(
       { phone: demoUser.phone },
       {
