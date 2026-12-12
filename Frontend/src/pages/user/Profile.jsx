@@ -300,11 +300,11 @@ export default function Profile() {
 
               <div>
                 <label className="block text-sm font-medium text-slate-300 mb-2">
-                  New Password (8+ characters, letter and number)
+                  New Password (6+ characters, letter and number)
                 </label>
                 <input
                   type="password"
-                  minLength={8}
+                  minLength={6}
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
                   placeholder="••••••••"

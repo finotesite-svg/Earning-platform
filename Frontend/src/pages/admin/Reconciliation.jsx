@@ -3,7 +3,11 @@ import Navbar from "../../components/Navbar";
 import API from "../../services/api";
 import { RefreshCw, AlertTriangle, CheckCircle2 } from "lucide-react";
 
-export default function Reconciliation() {
+export default function Reconciliation({
+  embedded = false,
+  investmentOnly = false,
+  excludeInvestmentSections = false,
+} = {}) {
   const [report, setReport] = useState(null);
   const [walletPage, setWalletPage] = useState(1);
   const [walletPagination, setWalletPagination] = useState(null);
@@ -19,30 +23,51 @@ export default function Reconciliation() {
     setLoading(true);
     setError("");
     try {
-      const [walletResponse, jobsResponse, jobStatusResponse, investmentResponse, liabilityResponse] = await Promise.all([
-        API.get("/admin/reconciliation/wallets", {
+      if (investmentOnly) {
+        const [jobsResponse, jobStatusResponse, investmentResponse, liabilityResponse] = await Promise.all([
+          API.get("/admin/jobs/runs"),
+          API.get("/admin/jobs/status"),
+          API.get("/admin/reconciliation/investments"),
+          API.get("/admin/reports/product-liabilities"),
+        ]);
+        setJobRuns(jobsResponse.data);
+        setJobStatus(jobStatusResponse.data);
+        setInvestmentReport(investmentResponse.data);
+        setProductLiabilityReport(liabilityResponse.data);
+      } else if (excludeInvestmentSections) {
+        const walletResponse = await API.get("/admin/reconciliation/wallets", {
           params: { page: walletPage, limit: 50 },
-        }),
-        API.get("/admin/jobs/runs"),
-        API.get("/admin/jobs/status"),
-        API.get("/admin/reconciliation/investments"),
-        API.get("/admin/reports/product-liabilities"),
-      ]);
-      setReport(walletResponse.data);
-      setWalletPagination(walletResponse.data.pagination);
-      setJobRuns(jobsResponse.data);
-      setJobStatus(jobStatusResponse.data);
-      setInvestmentReport(investmentResponse.data);
-      setProductLiabilityReport(liabilityResponse.data);
+        });
+        setReport(walletResponse.data);
+        setWalletPagination(walletResponse.data.pagination);
+      } else {
+        const [walletResponse, jobsResponse, jobStatusResponse, investmentResponse, liabilityResponse] = await Promise.all([
+          API.get("/admin/reconciliation/wallets", {
+            params: { page: walletPage, limit: 50 },
+          }),
+          API.get("/admin/jobs/runs"),
+          API.get("/admin/jobs/status"),
+          API.get("/admin/reconciliation/investments"),
+          API.get("/admin/reports/product-liabilities"),
+        ]);
+        setReport(walletResponse.data);
+        setWalletPagination(walletResponse.data.pagination);
+        setJobRuns(jobsResponse.data);
+        setJobStatus(jobStatusResponse.data);
+        setInvestmentReport(investmentResponse.data);
+        setProductLiabilityReport(liabilityResponse.data);
+      }
     } catch (requestError) {
       setError(
         requestError.response?.data?.message ||
-          "Unable to load wallet reconciliation.",
+          (investmentOnly
+            ? "Unable to load investment cycle reconciliation."
+            : "Unable to load wallet reconciliation."),
       );
     } finally {
       setLoading(false);
     }
-  }, [walletPage]);
+  }, [excludeInvestmentSections, investmentOnly, walletPage]);
 
   const runInvestmentJob = async () => {
     setRunningJob(true);
@@ -66,9 +91,12 @@ export default function Reconciliation() {
 
   return (
     <>
-      <Navbar />
-      <main className="min-h-screen bg-[#f3f5f1] px-5 py-8 text-[#18271f] md:ml-64">
-        <div className="mx-auto max-w-6xl space-y-6">
+      {!embedded && <Navbar />}
+      <main className={embedded
+        ? "bg-[#f3f5f1] px-4 py-6 text-[#18271f]"
+        : "min-h-screen bg-[#f3f5f1] px-5 py-8 text-[#18271f]"}>
+        <div className={embedded ? "space-y-6" : "mx-auto max-w-6xl space-y-6"}>
+          {!embedded && (
           <header className="flex flex-wrap items-center justify-between gap-4">
             <div>
               <p className="text-xs font-bold uppercase tracking-widest text-emerald-800">
@@ -90,6 +118,20 @@ export default function Reconciliation() {
               Refresh
             </button>
           </header>
+          )}
+          {embedded && (
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={loadReport}
+                disabled={loading}
+                className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold disabled:opacity-60"
+              >
+                <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
+                Refresh cycle data
+              </button>
+            </div>
+          )}
 
           {error && (
             <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">
@@ -97,7 +139,7 @@ export default function Reconciliation() {
             </div>
           )}
 
-          {report && (
+          {!investmentOnly && report && (
             <>
               <section className="grid gap-4 sm:grid-cols-4">
                 <SummaryCard label="Wallets checked" value={report.summary.accountCount} />
@@ -138,13 +180,13 @@ export default function Reconciliation() {
                     <table className="w-full min-w-[900px] text-left text-sm">
                       <thead className="bg-slate-50 text-xs uppercase text-slate-500">
                         <tr>
-                          <th className="px-5 py-3">Member</th>
+                          <th className="px-5 py-3">Customer</th>
                           <th className="px-5 py-3">Phone</th>
-                          <th className="px-5 py-3 text-right">Opening</th>
-                          <th className="px-5 py-3 text-right">Wallet</th>
-                          <th className="px-5 py-3 text-right">Ledger</th>
-                          <th className="px-5 py-3 text-right">Difference</th>
-                          <th className="px-5 py-3 text-right">Entries</th>
+                          <th className="px-5 py-3 text-right">Opening balance</th>
+                          <th className="px-5 py-3 text-right">Wallet balance</th>
+                          <th className="px-5 py-3 text-right">Ledger balance</th>
+                          <th className="px-5 py-3 text-right">Balance difference</th>
+                          <th className="px-5 py-3 text-right">Ledger entries</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
@@ -200,6 +242,8 @@ export default function Reconciliation() {
               </section>
             </>
           )}
+          {!excludeInvestmentSections && (
+          <>
           <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-5">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
@@ -296,12 +340,12 @@ export default function Reconciliation() {
                   <thead className="bg-slate-50 text-xs uppercase text-slate-500">
                     <tr>
                       <th className="px-3 py-2">Product</th>
-                      <th className="px-3 py-2 text-right">Cycles</th>
-                      <th className="px-3 py-2 text-right">Purchase difference</th>
-                      <th className="px-3 py-2 text-right">Return difference</th>
-                      <th className="px-3 py-2 text-right">VIP cycle credits</th>
-                      <th className="px-3 py-2 text-right">VIP scheduled</th>
-                      <th className="px-3 py-2 text-right">Returns remaining</th>
+                      <th className="px-3 py-2 text-right">Investment cycles</th>
+                      <th className="px-3 py-2 text-right">Purchase difference (ETB)</th>
+                      <th className="px-3 py-2 text-right">Return difference (ETB)</th>
+                      <th className="px-3 py-2 text-right">VIP credits posted</th>
+                      <th className="px-3 py-2 text-right">VIP credits scheduled</th>
+                      <th className="px-3 py-2 text-right">Returns still due</th>
                       <th className="px-3 py-2">Status</th>
                     </tr>
                   </thead>
@@ -327,6 +371,8 @@ export default function Reconciliation() {
               <p className="text-sm text-slate-500">No investment purchase liabilities are recorded.</p>
             )}
           </section>
+          </>
+          )}
         </div>
       </main>
     </>

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import API from "../../services/api";
 import Navbar from "../../components/Navbar";
 
-export default function Deposits() {
+export default function Deposits({ embedded = false } = {}) {
   const [deposits, setDeposits] = useState([]);
   const [pagination, setPagination] = useState({ page: 1, limit: 20, total: 0, pages: 1 });
   const [verificationNotes, setVerificationNotes] = useState({});
@@ -94,8 +94,10 @@ export default function Deposits() {
 
   return (
     <>
-      <Navbar />
-      <main className="min-h-screen space-y-6 bg-[#0B132B] p-6 text-slate-100 md:p-8">
+      {!embedded && <Navbar />}
+      <main className={embedded
+        ? "space-y-6 rounded-2xl bg-[#0B132B] p-4 text-slate-100 md:p-6"
+        : "min-h-screen space-y-6 bg-[#0B132B] p-6 text-slate-100 md:p-8"}>
         <header>
           <h1 className="text-2xl font-bold text-white">Recharge approvals</h1>
           <p className="mt-1 text-sm text-slate-400">
@@ -111,13 +113,13 @@ export default function Deposits() {
           <table className="w-full min-w-[1100px] text-left text-sm">
             <thead>
               <tr className="border-b border-slate-700 text-xs uppercase text-slate-400">
-                <th className="p-3">Member / order</th>
-                <th className="p-3">Payment details</th>
-                <th className="p-3">Evidence</th>
-                <th className="p-3">Credits</th>
-                <th className="p-3">Status / age</th>
-                <th className="p-3">Verification record</th>
-                <th className="p-3">Action</th>
+                <th className="p-3">Customer and order ID</th>
+                <th className="p-3">Recharge details</th>
+                <th className="p-3">Payment evidence</th>
+                <th className="p-3">Bonus and fees</th>
+                <th className="p-3">Payment status and wait time</th>
+                <th className="p-3">Review notes</th>
+                <th className="p-3">Review actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-700/50">

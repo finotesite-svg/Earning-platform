@@ -15,6 +15,10 @@ body {
   body.app-with-sidebar #root {
     padding-left: 16rem;
   }
+
+  body.app-with-sidebar.app-with-collapsed-sidebar #root {
+    padding-left: 5rem;
+  }
 }
 
 @media (max-width: 767px) {

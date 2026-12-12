@@ -23,7 +23,7 @@ test("rejects malformed, duplicate, or non-ISO statement entries", () => {
     /duplicate transaction reference/,
   );
   assert.throws(
-    () => parseAgentStatementCsv("reference,amount,date\nR1,10,03\/08\/2025"),
+    () => parseAgentStatementCsv("reference,amount,date\nR1,10,03/08/2025"),
     /invalid reference, amount, or ISO date/,
   );
 });

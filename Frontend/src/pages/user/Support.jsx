@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import Navbar from "../../components/Navbar";
 import API from "../../services/api";
 import {
@@ -24,17 +25,23 @@ export default function Support() {
   const [telegramStatus, setTelegramStatus] = useState(null);
   const [telegramLink, setTelegramLink] = useState("");
   const [telegramLoading, setTelegramLoading] = useState(false);
+  const [supportCategories, setSupportCategories] = useState([]);
+  const [ticketCategory, setTicketCategory] = useState("General");
 
   useEffect(() => {
     Promise.all([
       API.get("/support/notifications"),
       API.get("/support/tickets"),
       API.get("/support/telegram/status"),
+      API.get("/support/config"),
     ])
-      .then(([notificationResponse, ticketResponse, telegramResponse]) => {
+      .then(([notificationResponse, ticketResponse, telegramResponse, configResponse]) => {
         setNotifications(notificationResponse.data);
         setTickets(ticketResponse.data);
         setTelegramStatus(telegramResponse.data);
+        const categories = configResponse.data.categories || [];
+        setSupportCategories(categories);
+        if (categories.length) setTicketCategory(categories[0].name);
       })
       .catch((err) =>
         setError(
@@ -66,10 +73,26 @@ export default function Support() {
       setTelegramStatus(data);
       if (data.telegram.connected) {
         setTelegramLink("");
-        setSuccess("Telegram account verified and connected.");
+        setSuccess("Telegram account connected.");
       }
     } catch (requestError) {
       setError(requestError.response?.data?.message || "Unable to refresh Telegram status.");
+    } finally {
+      setTelegramLoading(false);
+    }
+  };
+
+  const unlinkTelegram = async () => {
+    setTelegramLoading(true);
+    setError("");
+    try {
+      await API.get("/auth/csrf");
+      const { data } = await API.post("/support/telegram/unlink");
+      setSuccess(data.message);
+      setTelegramLink("");
+      await refreshTelegramStatus();
+    } catch (requestError) {
+      setError(requestError.response?.data?.message || "Unable to disconnect Telegram.");
     } finally {
       setTelegramLoading(false);
     }
@@ -100,7 +123,11 @@ export default function Support() {
     setLoading(true);
     setError("");
     try {
-      const { data } = await API.post("/support/tickets", { subject, message });
+      const { data } = await API.post("/support/tickets", {
+        subject,
+        message,
+        category: ticketCategory,
+      });
       setTickets((current) => [data.ticket, ...current]);
       setSuccess(
         "Support ticket submitted successfully. Our team will contact you soon.",
@@ -192,15 +219,32 @@ export default function Support() {
           <div className="space-y-8">
             <section className="space-y-4 rounded-2xl border border-slate-700/50 bg-[#1C2541] p-6 shadow-xl md:p-8">
               <div>
-                <h2 className="text-xl font-bold text-white">Verified Telegram support</h2>
+                <h2 className="text-xl font-bold text-white">Telegram support</h2>
                 <p className="mt-1 text-sm text-slate-400">
-                  Connect through the official SILK ROAD bot to verify your Telegram account and view your assigned support agent.
+                  Connect your Telegram account so your assigned support agent can contact you directly. Manual Telegram conversations are not synced to platform tickets; connecting Telegram does not verify your account.
                 </p>
               </div>
               {telegramStatus?.telegram?.connected ? (
-                <p className="rounded-xl bg-emerald-500/10 p-4 text-sm text-emerald-200">
-                  Connected{telegramStatus.telegram.username ? ` as @${telegramStatus.telegram.username}` : ""} · verified {new Date(telegramStatus.telegram.connectedAt).toLocaleString()}
-                </p>
+                <div className="rounded-xl bg-emerald-500/10 p-4 text-sm text-emerald-200">
+                  <p>
+                    Connected{telegramStatus.telegram.username ? ` as @${telegramStatus.telegram.username}` : ""}
+                    {telegramStatus.telegram.verified
+                      ? ` · verified ${new Date(telegramStatus.telegram.verifiedAt).toLocaleString()}`
+                      : " · not verified"}
+                  </p>
+                  {telegramStatus.telegram.username ? (
+                    <a
+                      href={`https://t.me/${encodeURIComponent(telegramStatus.telegram.username.replace(/^@/, ""))}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="mt-2 inline-flex items-center gap-1 font-semibold underline"
+                    >
+                      Open your Telegram profile <ExternalLink className="h-4 w-4" />
+                    </a>
+                  ) : (
+                    <p className="mt-2 text-xs text-amber-200">Set a public Telegram @username, then relink, so your support agent can find you.</p>
+                  )}
+                </div>
               ) : (
                 <div className="flex flex-wrap gap-3">
                   <button type="button" onClick={createTelegramLink} disabled={telegramLoading || !telegramStatus?.configured} className="rounded-xl bg-[#00A86B] px-4 py-2.5 text-sm font-bold text-white disabled:opacity-50">
@@ -211,18 +255,38 @@ export default function Support() {
                   </button>
                 </div>
               )}
+              {telegramStatus?.telegram?.connected && (
+                <button type="button" onClick={unlinkTelegram} disabled={telegramLoading} className="rounded-xl border border-slate-600 px-4 py-2.5 text-sm font-semibold text-slate-200 disabled:opacity-50">
+                  Disconnect Telegram
+                </button>
+              )}
+              <p className="text-sm text-slate-400">
+                Account verification is optional. <Link to="/verify" className="font-semibold text-[#00A86B] underline">Verify with Telegram</Link>
+              </p>
               {telegramLink && (
                 <a href={telegramLink} target="_blank" rel="noreferrer" className="inline-flex items-center gap-2 rounded-lg bg-sky-500/10 px-4 py-3 text-sm font-bold text-sky-200 underline">
                   Open official Telegram bot <ExternalLink className="h-4 w-4" />
                 </a>
               )}
               {telegramStatus && !telegramStatus.configured && (
-                <p className="text-sm text-amber-300">Telegram linking is not configured yet. Ask an administrator to configure the bot username, token, and webhook secret.</p>
+                <p className="text-sm text-amber-300">Telegram linking is not configured yet. Ask an administrator to configure the bot token and webhook secret.</p>
               )}
               {telegramStatus?.agent ? (
                 <div className="rounded-xl bg-[#0B132B] p-4 text-sm">
                   <p className="font-bold text-white">Assigned support agent: {telegramStatus.agent.name}</p>
-                  <p className="mt-1 text-slate-400">{telegramStatus.agent.phone}{telegramStatus.agent.telegramUsername ? ` · @${telegramStatus.agent.telegramUsername}` : ""}</p>
+                  <p className="mt-1 text-slate-400">{telegramStatus.agent.phone}</p>
+                  {telegramStatus.agent.telegramUsername ? (
+                    <a
+                      href={`https://t.me/${encodeURIComponent(telegramStatus.agent.telegramUsername.replace(/^@/, ""))}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="mt-2 inline-flex items-center gap-1 font-semibold text-sky-300 underline"
+                    >
+                      Message @{telegramStatus.agent.telegramUsername.replace(/^@/, "")} on Telegram <ExternalLink className="h-4 w-4" />
+                    </a>
+                  ) : (
+                    <p className="mt-2 text-xs text-slate-400">This agent has not linked a public Telegram username yet.</p>
+                  )}
                   {telegramStatus.agent.collectionAccount && (
                     <p className="mt-2 text-emerald-200">
                       Approved collection account: {telegramStatus.agent.collectionAccount.method} · {telegramStatus.agent.collectionAccount.accountName} · {telegramStatus.agent.collectionAccount.accountNumber}
@@ -267,6 +331,22 @@ export default function Support() {
                     className="w-full bg-[#0B132B] border border-slate-700/60 rounded-xl py-3 px-4 text-white placeholder-slate-600 focus:outline-none focus:border-[#00A86B]"
                   />
                 </div>
+                {supportCategories.length > 0 && (
+                  <div>
+                    <label className="block text-sm font-medium text-slate-300 mb-2">
+                      Category
+                    </label>
+                    <select
+                      value={ticketCategory}
+                      onChange={(event) => setTicketCategory(event.target.value)}
+                      className="w-full bg-[#0B132B] border border-slate-700/60 rounded-xl py-3 px-4 text-white"
+                    >
+                      {supportCategories.map((category) => (
+                        <option key={category.name} value={category.name}>{category.name}</option>
+                      ))}
+                    </select>
+                  </div>
+                )}
 
                 <div>
                   <label className="block text-sm font-medium text-slate-300 mb-2">

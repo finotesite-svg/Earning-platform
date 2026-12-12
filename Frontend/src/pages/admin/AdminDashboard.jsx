@@ -364,7 +364,7 @@ export default function AdminDashboard() {
             )}
           </div>
 
-          <div className="border border-[#dfe5df] bg-white">
+          {/* <div className="border border-[#dfe5df] bg-white">
             <div className="border-b border-[#e7ece7] px-5 py-4 sm:px-6">
               <h2 className="font-bold text-[#18271f]">Workspace</h2>
               <p className="mt-1 text-xs text-slate-500">
@@ -473,7 +473,7 @@ export default function AdminDashboard() {
                 </Link>
               ))}
             </nav>
-          </div>
+          </div> */}
         </section>
       </div>
     </main>

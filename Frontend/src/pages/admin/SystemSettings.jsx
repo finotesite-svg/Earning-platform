@@ -22,10 +22,14 @@ const defaultSiteContent = {
   marketplaceDescription: "Browse the store catalog and manage task plans separately.",
 };
 
-export default function SystemSettings() {
+export default function SystemSettings({ agentOnly = false }) {
   const [minWithdrawal, setMinWithdrawal] = useState("200");
   const [dailyWithdrawalLimit, setDailyWithdrawalLimit] = useState("0");
   const [monthlyWithdrawalLimit, setMonthlyWithdrawalLimit] = useState("0");
+  const [withdrawalRequiresVerification, setWithdrawalRequiresVerification] = useState(false);
+  const [unverifiedDailyWithdrawLimit, setUnverifiedDailyWithdrawLimit] = useState("0");
+  const [withdrawalCoolingHours, setWithdrawalCoolingHours] = useState("24");
+  const [telegramLinkExpiryMinutes, setTelegramLinkExpiryMinutes] = useState("10");
   const [dailyBonus, setDailyBonus] = useState("50");
   const [platformFee, setPlatformFee] = useState("5");
   const [taskPlanDayTimezone, setTaskPlanDayTimezone] = useState("Africa/Addis_Ababa");
@@ -37,6 +41,10 @@ export default function SystemSettings() {
   const [agentFeeType, setAgentFeeType] = useState("fixed");
   const [agentFeeFixedEtb, setAgentFeeFixedEtb] = useState("0");
   const [agentFeePercent, setAgentFeePercent] = useState("0");
+  const [supportFirstReplyMinutes, setSupportFirstReplyMinutes] = useState("60");
+  const [supportResolveHours, setSupportResolveHours] = useState("24");
+  const [supportTicketCategories, setSupportTicketCategories] = useState([]);
+  const [supportCannedReplies, setSupportCannedReplies] = useState([]);
   const [agentTrustLimits, setAgentTrustLimits] = useState({
     new: { maxUnsettledAmountEtb: "", settleWithinHours: "" },
     standard: { maxUnsettledAmountEtb: "", settleWithinHours: "" },
@@ -63,6 +71,12 @@ export default function SystemSettings() {
         setMinWithdrawal(String(data.minWithdrawal));
         setDailyWithdrawalLimit(String(data.dailyWithdrawalLimit ?? 0));
         setMonthlyWithdrawalLimit(String(data.monthlyWithdrawalLimit ?? 0));
+        setWithdrawalRequiresVerification(Boolean(data.withdrawalRequiresVerification));
+        setUnverifiedDailyWithdrawLimit(
+          String((data.unverifiedDailyWithdrawLimitMinor ?? 0) / 100),
+        );
+        setWithdrawalCoolingHours(String(data.withdrawalCoolingHours ?? 24));
+        setTelegramLinkExpiryMinutes(String(data.telegramLinkExpiryMinutes ?? 10));
         setDailyBonus(String(data.dailyBonus));
         setPlatformFee(String(data.platformFee));
         setTaskPlanDayTimezone(data.taskPlanDayTimezone || "Africa/Addis_Ababa");
@@ -82,6 +96,10 @@ export default function SystemSettings() {
         setAgentFeeType(data.agentFeeType || "fixed");
         setAgentFeeFixedEtb(String((data.agentFeeValueMinor ?? 0) / 100));
         setAgentFeePercent(String((data.agentFeeRateBasisPoints ?? 0) / 100));
+        setSupportFirstReplyMinutes(String(data.supportFirstReplyMinutes ?? 60));
+        setSupportResolveHours(String(data.supportResolveHours ?? 24));
+        setSupportTicketCategories(data.supportTicketCategories || []);
+        setSupportCannedReplies(data.supportCannedReplies || []);
         setAgentTrustLimits(Object.fromEntries(
           ["new", "standard", "trusted"].map((level) => {
             const configured = data.agentTrustLimits?.[level] || {};
@@ -113,7 +131,7 @@ export default function SystemSettings() {
   }, []);
 
   const handleSave = async (e) => {
-    e.preventDefault();
+    e?.preventDefault();
     setSuccess("");
     setError("");
     setLoading(true);
@@ -122,6 +140,12 @@ export default function SystemSettings() {
         minWithdrawal,
         dailyWithdrawalLimit,
         monthlyWithdrawalLimit,
+        withdrawalRequiresVerification,
+        unverifiedDailyWithdrawLimitMinor: Math.round(
+          Number(unverifiedDailyWithdrawLimit) * 100,
+        ),
+        withdrawalCoolingHours: Number(withdrawalCoolingHours),
+        telegramLinkExpiryMinutes: Number(telegramLinkExpiryMinutes),
         dailyBonus,
         platformFee,
         taskPlanDayTimezone,
@@ -137,6 +161,10 @@ export default function SystemSettings() {
         agentFeeType,
         agentFeeValueMinor: Math.round(Number(agentFeeFixedEtb) * 100),
         agentFeeRateBasisPoints: Math.round(Number(agentFeePercent) * 100),
+        supportFirstReplyMinutes: Number(supportFirstReplyMinutes),
+        supportResolveHours: Number(supportResolveHours),
+        supportTicketCategories,
+        supportCannedReplies,
         agentTrustLimits: Object.fromEntries(
           Object.entries(agentTrustLimits)
             .filter(([, values]) => values.maxUnsettledAmountEtb && values.settleWithinHours)
@@ -217,10 +245,11 @@ export default function SystemSettings() {
   };
 
   return (
-    <div className="min-h-screen bg-[#0B132B] text-slate-100">
-      <Navbar />
+    <div className={agentOnly ? "text-slate-100" : "min-h-screen bg-[#0B132B] text-slate-100"}>
+      {!agentOnly && <Navbar />}
 
-      <main className="max-w-4xl mx-auto px-4 sm:px-6 py-8 space-y-8">
+      <main className={agentOnly ? "space-y-6" : "max-w-4xl mx-auto px-4 sm:px-6 py-8 space-y-8"}>
+        {!agentOnly && (
         <div className="bg-[#1C2541] rounded-2xl p-6 border border-slate-700/50 flex items-center space-x-4">
           <div className="w-12 h-12 bg-emerald-500/10 rounded-2xl border border-emerald-500/20 flex items-center justify-center text-[#00A86B]">
             <Settings className="w-6 h-6" />
@@ -235,6 +264,7 @@ export default function SystemSettings() {
             </p>
           </div>
         </div>
+        )}
 
         {success && (
           <div className="bg-emerald-500/10 border border-emerald-500/50 text-emerald-400 p-4 rounded-xl text-sm flex items-center">
@@ -249,6 +279,99 @@ export default function SystemSettings() {
           </div>
         )}
 
+        {agentOnly && (
+        <section className="rounded-2xl border border-slate-700/50 bg-[#1C2541] p-6 md:p-8">
+          <div className="mb-5">
+            <h2 className="text-lg font-bold text-white">Support SLA and replies</h2>
+            <p className="mt-1 text-sm text-slate-400">
+              Configure first-reply and resolution deadlines, ticket categories, and reusable canned replies.
+            </p>
+          </div>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <label className="text-sm text-slate-300">
+              First-reply SLA (minutes)
+              <input
+                type="number"
+                min="1"
+                max="10080"
+                value={supportFirstReplyMinutes}
+                onChange={(event) => setSupportFirstReplyMinutes(event.target.value)}
+                className="mt-1 w-full rounded-lg border border-slate-700 bg-[#0B132B] px-3 py-2 text-white"
+              />
+            </label>
+            <label className="text-sm text-slate-300">
+              Resolution SLA (hours)
+              <input
+                type="number"
+                min="1"
+                max="8760"
+                value={supportResolveHours}
+                onChange={(event) => setSupportResolveHours(event.target.value)}
+                className="mt-1 w-full rounded-lg border border-slate-700 bg-[#0B132B] px-3 py-2 text-white"
+              />
+            </label>
+          </div>
+          <div className="mt-5 grid gap-5 lg:grid-cols-2">
+            <fieldset className="space-y-3">
+              <legend className="text-sm font-bold text-white">Ticket categories</legend>
+              {supportTicketCategories.map((category, index) => (
+                <div key={index} className="grid grid-cols-[1fr_auto_auto] gap-2">
+                  <input
+                    value={category.name}
+                    maxLength={80}
+                    onChange={(event) => setSupportTicketCategories((current) =>
+                      current.map((item, itemIndex) =>
+                        itemIndex === index ? { ...item, name: event.target.value } : item))}
+                    className="rounded-lg border border-slate-700 bg-[#0B132B] px-3 py-2 text-sm text-white"
+                  />
+                  <label className="flex items-center gap-1 text-xs text-slate-300">
+                    <input
+                      type="checkbox"
+                      checked={category.isActive !== false}
+                      onChange={(event) => setSupportTicketCategories((current) =>
+                        current.map((item, itemIndex) =>
+                          itemIndex === index ? { ...item, isActive: event.target.checked } : item))}
+                    />
+                    Active
+                  </label>
+                  <button type="button" onClick={() => setSupportTicketCategories((current) => current.filter((_, itemIndex) => itemIndex !== index))} className="text-rose-300" aria-label="Remove category"><Trash2 className="h-4 w-4" /></button>
+                </div>
+              ))}
+              <button type="button" onClick={() => setSupportTicketCategories((current) => [...current, { name: "", isActive: true }])} className="inline-flex items-center gap-2 text-sm font-semibold text-emerald-300"><Plus className="h-4 w-4" /> Add category</button>
+            </fieldset>
+            <fieldset className="space-y-3">
+              <legend className="text-sm font-bold text-white">Canned replies</legend>
+              {supportCannedReplies.map((reply, index) => (
+                <div key={index} className="grid gap-2 rounded-xl border border-slate-700 bg-[#0B132B] p-3">
+                  <input
+                    value={reply.title}
+                    maxLength={120}
+                    placeholder="Reply title"
+                    onChange={(event) => setSupportCannedReplies((current) =>
+                      current.map((item, itemIndex) =>
+                        itemIndex === index ? { ...item, title: event.target.value } : item))}
+                    className="rounded-lg border border-slate-700 bg-[#1C2541] px-3 py-2 text-sm text-white"
+                  />
+                  <textarea
+                    rows={3}
+                    value={reply.message}
+                    maxLength={4000}
+                    placeholder="Reply message"
+                    onChange={(event) => setSupportCannedReplies((current) =>
+                      current.map((item, itemIndex) =>
+                        itemIndex === index ? { ...item, message: event.target.value } : item))}
+                    className="rounded-lg border border-slate-700 bg-[#1C2541] px-3 py-2 text-sm text-white"
+                  />
+                  <button type="button" onClick={() => setSupportCannedReplies((current) => current.filter((_, itemIndex) => itemIndex !== index))} className="justify-self-end text-xs text-rose-300">Remove</button>
+                </div>
+              ))}
+              <button type="button" onClick={() => setSupportCannedReplies((current) => [...current, { title: "", message: "" }])} className="inline-flex items-center gap-2 text-sm font-semibold text-emerald-300"><Plus className="h-4 w-4" /> Add canned reply</button>
+            </fieldset>
+          </div>
+        </section>
+        )}
+
+        {!agentOnly && (
         <section className="rounded-2xl border border-slate-700/50 bg-[#1C2541] p-6 md:p-8">
           <div className="mb-5">
             <h2 className="text-lg font-bold text-white">VIP membership</h2>
@@ -300,7 +423,9 @@ export default function SystemSettings() {
             </button>
           </div>
         </section>
+        )}
 
+        {!agentOnly && (
         <section className="rounded-2xl border border-slate-700/50 bg-[#1C2541] p-6 md:p-8">
           <div className="flex items-start justify-between gap-4">
             <div>
@@ -337,7 +462,9 @@ export default function SystemSettings() {
             ))}
           </div>
         </section>
+        )}
 
+        {agentOnly && (
         <section className="rounded-2xl border border-slate-700/50 bg-[#1C2541] p-6 md:p-8">
           <div className="mb-5">
             <h2 className="text-lg font-bold text-white">Agent collection capacity</h2>
@@ -482,9 +609,22 @@ export default function SystemSettings() {
               </fieldset>
             ))}
           </div>
-          <p className="mt-4 text-xs text-slate-400">Save these settings with the existing Save Settings button. Limits are stored in minor units.</p>
+          <p className="mt-4 text-xs text-slate-400">Limits are stored in minor units.</p>
+          <div className="mt-5 flex justify-end">
+            <button
+              type="button"
+              onClick={handleSave}
+              disabled={loading}
+              className="inline-flex items-center rounded-xl bg-[#00A86B] px-5 py-3 font-bold text-white hover:bg-[#00915c] disabled:opacity-60"
+            >
+              <Save className="mr-2 h-5 w-5" />
+              {loading ? "Saving..." : "Save agent configuration"}
+            </button>
+          </div>
         </section>
+        )}
 
+        {!agentOnly && (
         <section className="rounded-2xl border border-slate-700/50 bg-[#1C2541] p-6 md:p-8">
           <div className="mb-5">
             <h2 className="text-lg font-bold text-white">Task-plan day boundary</h2>
@@ -507,7 +647,9 @@ export default function SystemSettings() {
           </label>
           <p className="mt-3 text-xs text-slate-400">Example: Africa/Addis_Ababa. Use “Save Settings” to apply changes.</p>
         </section>
+        )}
 
+        {!agentOnly && (
         <div className="bg-[#1C2541] rounded-2xl p-6 md:p-8 border border-slate-700/50">
           <form onSubmit={handleSave} className="space-y-6">
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
@@ -551,6 +693,65 @@ export default function SystemSettings() {
                 />
               </div>
 
+              <div className="md:col-span-2 rounded-xl border border-slate-700/60 bg-[#0B132B] p-4">
+                <label className="flex items-start gap-3 text-sm font-medium text-slate-200">
+                  <input
+                    type="checkbox"
+                    checked={withdrawalRequiresVerification}
+                    onChange={(event) => setWithdrawalRequiresVerification(event.target.checked)}
+                    className="mt-1 accent-[#00A86B]"
+                  />
+                  Require Telegram verification before withdrawals
+                </label>
+                <p className="mt-2 text-xs text-slate-400">
+                  When disabled, unverified users may withdraw subject to the optional unverified daily limit.
+                </p>
+              </div>
+
+              <div>
+                <label className="block text-sm font-medium text-slate-300 mb-2">
+                  Unverified Daily Withdrawal Limit (ETB, 0 = use normal limit)
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={unverifiedDailyWithdrawLimit}
+                  onChange={(event) => setUnverifiedDailyWithdrawLimit(event.target.value)}
+                  className="w-full bg-[#0B132B] border border-slate-700/60 rounded-xl py-3 px-4 text-white focus:outline-none focus:border-[#00A86B]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-sm font-medium text-slate-300 mb-2">
+                  Withdrawal Cooling Period (hours)
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  max="8760"
+                  step="1"
+                  value={withdrawalCoolingHours}
+                  onChange={(event) => setWithdrawalCoolingHours(event.target.value)}
+                  className="w-full bg-[#0B132B] border border-slate-700/60 rounded-xl py-3 px-4 text-white focus:outline-none focus:border-[#00A86B]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-sm font-medium text-slate-300 mb-2">
+                  Telegram Link Expiry (minutes)
+                </label>
+                <input
+                  type="number"
+                  min="1"
+                  max="60"
+                  step="1"
+                  value={telegramLinkExpiryMinutes}
+                  onChange={(event) => setTelegramLinkExpiryMinutes(event.target.value)}
+                  className="w-full bg-[#0B132B] border border-slate-700/60 rounded-xl py-3 px-4 text-white focus:outline-none focus:border-[#00A86B]"
+                />
+              </div>
+
               <div>
                 <label className="block text-sm font-medium text-slate-300 mb-2">
                   Daily Bonus (ETB)
@@ -590,7 +791,9 @@ export default function SystemSettings() {
             </div>
           </form>
         </div>
+        )}
 
+        {!agentOnly && (
         <section className="space-y-6 rounded-2xl border border-slate-700/50 bg-[#1C2541] p-6 md:p-8">
           <div>
             <h2 className="text-lg font-bold text-white">Home Page Content</h2>
@@ -751,7 +954,9 @@ export default function SystemSettings() {
             </button>
           </div>
         </section>
+        )}
 
+        {!agentOnly && (
         <section className="rounded-2xl border border-slate-700/50 bg-[#1C2541] p-6 md:p-8">
           <div className="mb-6 flex items-start justify-between gap-4">
             <div>
@@ -913,6 +1118,7 @@ export default function SystemSettings() {
             {loading ? "Saving..." : "Save Recharge Accounts"}
           </button>
         </section>
+        )}
       </main>
     </div>
   );

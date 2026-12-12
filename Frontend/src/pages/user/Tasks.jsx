@@ -457,9 +457,6 @@ export default function Tasks() {
                       <span                       className="ml-2 inline-flex rounded-full border border-slate-200 px-2.5 py-1 text-xs text-slate-600">
                         {taskForUser.category || "general"}
                       </span>
-                      <span className="ml-2 inline-flex rounded-full border border-slate-200 px-2.5 py-1 text-xs text-slate-600">
-                        {taskForUser.difficulty || "Medium"}
-                      </span>
                       <h3 className="font-bold text-slate-900">{taskForUser.title}</h3>
                       <p className="text-sm text-slate-600">
                         {taskForUser.instructions || taskForUser.description}

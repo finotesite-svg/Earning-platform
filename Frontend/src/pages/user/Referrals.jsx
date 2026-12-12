@@ -55,8 +55,8 @@ export default function Referrals() {
   const referralLink = `${window.location.origin}/register?ref=${referralCode}`;
   const visibleMembers = useMemo(() => {
     return referredUsers.filter((member) => {
-      if (filter === "verified" && !member.referredUserId?.isVerified) return false;
-      if (filter === "unverified" && member.referredUserId?.isVerified) return false;
+      if (filter === "verified" && !member.referredUserId?.telegramVerifiedAt) return false;
+      if (filter === "unverified" && member.referredUserId?.telegramVerifiedAt) return false;
       if (filter === "flagged" && member.status !== "Flagged") return false;
       return true;
     });
@@ -191,7 +191,7 @@ export default function Referrals() {
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {visibleMembers.map((member, index) => {
-                      const verified = Boolean(member.referredUserId?.isVerified);
+                      const verified = Boolean(member.referredUserId?.telegramVerifiedAt);
                       return (
                         <tr key={member._id || member.id} className="hover:bg-emerald-50/40">
                           <td className="px-4 py-4">

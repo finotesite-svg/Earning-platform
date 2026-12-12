@@ -13,8 +13,9 @@ import {
   UserCircle,
   CircleDollarSign,
   BarChart3,
-  Scale,
   LifeBuoy,
+  ChevronLeft,
+  ChevronRight,
 } from "lucide-react";
 
 const userLinks = [
@@ -27,26 +28,18 @@ const userLinks = [
 
 const adminLinks = [
   { to: "/admin", label: "Overview", icon: LayoutDashboard, end: true },
-  { to: "/admin/tasks", label: "Tasks", icon: CheckSquare },
-  { to: "/admin/products", label: "Products", icon: Package, activePaths: ["/admin/store-products"] },
-  { to: "/admin/store-orders", label: "Store orders", icon: ClipboardCheck },
+  { to: "/admin/operations", label: "Operations", icon: BarChart3 },
   { to: "/admin/support", label: "Support", icon: LifeBuoy },
-  { to: "/admin/agents", label: "Agent management", icon: Users },
   { to: "/admin/users", label: "Users", icon: Users },
   { to: "/admin/submissions", label: "Submissions", icon: ClipboardCheck },
   { to: "/admin/settings", label: "Settings", icon: Settings },
-  { to: "/admin/withdrawals", label: "Payouts", icon: Wallet },
-  { to: "/admin/deposits", label: "Recharge approvals", icon: CircleDollarSign },
-  { to: "/admin/agent-settlements", label: "Agent settlements", icon: Scale },
-  { to: "/admin/reports", label: "Reports", icon: BarChart3 },
-  { to: "/admin/reconciliation", label: "Reconciliation", icon: Scale },
 ];
 
 const agentLinks = [
   { to: "/agent", label: "Agent workspace", icon: LifeBuoy, end: true },
 ];
 
-function NavigationLink({ link, onClick, admin = false }) {
+function NavigationLink({ link, onClick, admin = false, collapsed = false }) {
   const Icon = link.icon;
   const location = useLocation();
 
@@ -55,10 +48,11 @@ function NavigationLink({ link, onClick, admin = false }) {
       to={link.to}
       end={link.end}
       onClick={onClick}
-      aria-label={link.center && !admin ? link.label : undefined}
+      aria-label={collapsed || (link.center && !admin) ? link.label : undefined}
+      title={collapsed ? link.label : undefined}
       className={({ isActive }) => {
         const active = isActive || link.activePaths?.includes(location.pathname);
-        return `flex items-center gap-3 rounded-xl px-3.5 py-3 text-sm font-semibold transition ${active
+        return `flex items-center ${collapsed ? "justify-center px-2.5" : "gap-3 px-3.5"} rounded-xl py-3 text-sm font-semibold transition ${active
           ? admin
             ? "bg-purple-600 text-white shadow-lg shadow-purple-950/20"
             : "bg-[#00A86B] text-white shadow-lg shadow-emerald-950/20"
@@ -67,7 +61,7 @@ function NavigationLink({ link, onClick, admin = false }) {
       }}
     >
       <Icon className="h-[18px] w-[18px] shrink-0" />
-      <span>{link.label}</span>
+      <span className={collapsed ? "sr-only" : ""}>{link.label}</span>
     </NavLink>
   );
 }
@@ -107,19 +101,31 @@ export default function Navbar() {
   const { user, logout } = useAuth() || {};
   const navigate = useNavigate();
   const [logoutError, setLogoutError] = useState("");
+  const [adminSidebarCollapsed, setAdminSidebarCollapsed] = useState(
+    () => window.localStorage.getItem("admin-sidebar-collapsed") === "true",
+  );
   const isAdmin = String(user?.role).toLowerCase() === "admin";
   const isAgent = ["support_agent", "finance_operator"].includes(String(user?.role).toLowerCase());
   const isStaff = isAdmin || isAgent;
+  const sidebarCollapsed = isAdmin && adminSidebarCollapsed;
   const staffLinks = isAdmin ? adminLinks : agentLinks;
 
   useEffect(() => {
     document.body.classList.toggle("app-with-sidebar", isStaff);
+    document.body.classList.toggle("app-with-collapsed-sidebar", sidebarCollapsed);
     document.body.classList.toggle("app-with-bottom-nav", Boolean(user));
     return () => {
       document.body.classList.remove("app-with-sidebar");
+      document.body.classList.remove("app-with-collapsed-sidebar");
       document.body.classList.remove("app-with-bottom-nav");
     };
-  }, [isStaff, user]);
+  }, [isStaff, sidebarCollapsed, user]);
+
+  const toggleAdminSidebar = () => {
+    const nextCollapsed = !adminSidebarCollapsed;
+    setAdminSidebarCollapsed(nextCollapsed);
+    window.localStorage.setItem("admin-sidebar-collapsed", String(nextCollapsed));
+  };
 
   const handleLogout = async () => {
     setLogoutError("");
@@ -159,17 +165,29 @@ export default function Navbar() {
       </header>
 
       {isStaff && (
-        <aside className="fixed inset-y-0 left-0 z-50 hidden w-64 flex-col border-r border-slate-700/60 bg-[#1C2541] md:flex">
-          <div className="border-b border-slate-700/60 p-5">
-            <Link to={brandPath} className="flex items-center gap-3 text-lg font-bold text-white">
+        <aside className={`fixed inset-y-0 left-0 z-50 hidden ${sidebarCollapsed ? "w-20" : "w-64"} flex-col border-r border-slate-700/60 bg-[#1C2541] transition-[width] duration-200 md:flex`}>
+          <div className={`border-b border-slate-700/60 ${sidebarCollapsed ? "flex flex-col items-center gap-2 p-3" : "flex items-center justify-between gap-3 p-5"}`}>
+            <Link to={brandPath} className={`flex items-center gap-3 text-lg font-bold text-white ${sidebarCollapsed ? "justify-center" : ""}`} aria-label="Earning Platform home">
               <span className="flex h-10 w-10 items-center justify-center rounded-xl border border-emerald-500/20 bg-emerald-500/10 font-extrabold text-[#00A86B]">
                 EP
               </span>
-              <span>Earning Platform</span>
+              {!sidebarCollapsed && <span>Earning Platform</span>}
             </Link>
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={toggleAdminSidebar}
+                aria-label={sidebarCollapsed ? "Expand admin sidebar" : "Collapse admin sidebar"}
+                aria-expanded={!sidebarCollapsed}
+                title={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-400 transition hover:bg-slate-800 hover:text-white"
+              >
+                {sidebarCollapsed ? <ChevronRight className="h-5 w-5" /> : <ChevronLeft className="h-5 w-5" />}
+              </button>
+            )}
           </div>
 
-          <nav className="flex-1 space-y-1 overflow-y-auto p-4" aria-label="Primary navigation">
+          <nav className={`flex-1 space-y-1 overflow-y-auto ${sidebarCollapsed ? "p-2" : "p-4"}`} aria-label="Primary navigation">
             {visibleUserLinks.length > 0 && (
               <>
                 {visibleUserLinks.map((link) => (
@@ -180,30 +198,31 @@ export default function Navbar() {
 
             {isStaff && (
               <>
-                <p className="border-t border-slate-700/60 px-3 pb-2 pt-6 text-[10px] font-bold uppercase tracking-[0.18em] text-slate-500">
+                <p className={`border-t border-slate-700/60 px-3 pb-2 pt-6 text-[10px] font-bold uppercase tracking-[0.18em] text-slate-500 ${sidebarCollapsed ? "sr-only" : ""}`}>
                   {isAdmin ? "Admin" : "Agent"}
                 </p>
                 {staffLinks.map((link) => (
-                  <NavigationLink key={link.to} link={link} admin />
+                  <NavigationLink key={link.to} link={link} admin collapsed={sidebarCollapsed} />
                 ))}
               </>
             )}
           </nav>
 
-          <div className="border-t border-slate-700/60 p-4">
-            <div className="mb-3 flex items-center gap-3 rounded-xl bg-[#0B132B]/70 px-3 py-2.5">
+          <div className={`border-t border-slate-700/60 ${sidebarCollapsed ? "p-2" : "p-4"}`}>
+            <div className={`mb-3 flex items-center rounded-xl bg-[#0B132B]/70 py-2.5 ${sidebarCollapsed ? "justify-center px-2" : "gap-3 px-3"}`}>
               <CircleDollarSign className="h-5 w-5 shrink-0 text-[#00A86B]" />
-              <span className="truncate text-xs font-semibold text-slate-300">
+              <span className={`truncate text-xs font-semibold text-slate-300 ${sidebarCollapsed ? "sr-only" : ""}`}>
                 {user?.phone || "Account"}
               </span>
             </div>
             <button
               type="button"
               onClick={handleLogout}
+              aria-label="Log out"
               className="flex w-full items-center justify-center gap-2 rounded-xl border border-red-500/20 bg-red-500/10 px-3 py-2.5 text-sm font-semibold text-red-400 transition hover:bg-red-500/20"
             >
               <LogOut className="h-4 w-4" />
-              Logout
+              {!sidebarCollapsed && "Logout"}
             </button>
           </div>
         </aside>

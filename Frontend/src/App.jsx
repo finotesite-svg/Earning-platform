@@ -30,23 +30,15 @@ import StoreOrderDetail from "./pages/user/StoreOrderDetail";
 import MyInvestments from "./pages/user/MyInvestments";
 import MyTaskPlans from "./pages/user/MyTaskPlans";
 import AdminDashboard from "./pages/admin/AdminDashboard";
-import ManageTasks from "./pages/admin/ManageTasks";
 import ManageUsers from "./pages/admin/ManageUsers";
 import SubmissionsReview from "./pages/admin/SubmissionsReview";
 import SystemSettings from "./pages/admin/SystemSettings";
-import Withdrawals from "./pages/admin/Withdrawals";
-import Reports from "./pages/admin/Reports";
-import Deposits from "./pages/admin/Deposits";
-import Reconciliation from "./pages/admin/Reconciliation";
-import ManageInvestmentProducts from "./pages/admin/ManageInvestmentProducts";
-import ManageStoreProducts from "./pages/admin/ManageStoreProducts";
-import ManageStoreOrders from "./pages/admin/ManageStoreOrders";
 import StoreOrderAdminDetail from "./pages/admin/StoreOrderAdminDetail";
 import VipMemberships from "./pages/admin/VipMemberships";
 import SupportTickets from "./pages/admin/SupportTickets";
-import AgentManagement from "./pages/admin/AgentManagement";
-import AgentSettlements from "./pages/admin/AgentSettlements";
+import AgentOperations from "./pages/admin/AgentOperations";
 import ReferralReview from "./pages/admin/ReferralReview";
+import OperationsWorkspace from "./pages/admin/OperationsWorkspace";
 import AgentDashboard from "./pages/agent/AgentDashboard";
 import { StoreCartProvider } from "./context/StoreCartContext";
 import { useAuth } from "./context/useAuth";
@@ -87,7 +79,7 @@ export default function App() {
         <Route path="/" element={<HomeRedirect />} />
         <Route path="/login" element={<Login />} />
         <Route path="/register" element={<Register />} />
-        <Route path="/verify" element={<Verify />} />
+        <Route path="/verify" element={userOnly(<Verify />)} />
         <Route path="/reset-password" element={<ResetPassword />} />
         <Route
           path="/dashboard"
@@ -122,15 +114,18 @@ export default function App() {
         {/* Admin Routes */}
         <Route path="/admin" element={adminOnly(<AdminDashboard />)} />
         <Route path="/agent" element={agentOnly(<AgentDashboard />)} />
-        <Route path="/admin/tasks" element={adminOnly(<ManageTasks />)} />
-        <Route path="/admin/products" element={adminOnly(<ManageInvestmentProducts />)} />
-        <Route path="/admin/store-products" element={adminOnly(<ManageStoreProducts />)} />
-        <Route path="/admin/store-orders" element={adminOnly(<ManageStoreOrders />)} />
+        <Route path="/admin/operations" element={adminOnly(<OperationsWorkspace />)} />
+        <Route path="/admin/tasks" element={adminOnly(<Navigate to="/admin/operations?area=tasks&view=management" replace />)} />
+        <Route path="/admin/investment-operations" element={adminOnly(<Navigate to="/admin/operations?area=products&view=plans" replace />)} />
+        <Route path="/admin/products" element={adminOnly(<Navigate to="/admin/operations?area=products&view=plans" replace />)} />
+        <Route path="/admin/store-products" element={adminOnly(<Navigate to="/admin/operations?area=products&view=store" replace />)} />
+        <Route path="/admin/store-orders" element={adminOnly(<Navigate to="/admin/operations?area=products&view=orders" replace />)} />
         <Route path="/admin/store-orders/:id" element={adminOnly(<StoreOrderAdminDetail />)} />
         <Route path="/admin/vip" element={adminOnly(<VipMemberships />)} />
         <Route path="/admin/support" element={adminOnly(<SupportTickets />)} />
-        <Route path="/admin/agents" element={adminOnly(<AgentManagement />)} />
-        <Route path="/admin/agent-settlements" element={adminOnly(<AgentSettlements />)} />
+        <Route path="/admin/agent-operations" element={adminOnly(<AgentOperations />)} />
+        <Route path="/admin/agents" element={adminOnly(<Navigate to="/admin/operations?area=agents&view=management" replace />)} />
+        <Route path="/admin/agent-settlements" element={adminOnly(<Navigate to="/admin/operations?area=finance&view=settlements" replace />)} />
         <Route path="/admin/referrals" element={adminOnly(<ReferralReview />)} />
         <Route path="/admin/users" element={adminOnly(<ManageUsers />)} />
         <Route
@@ -138,10 +133,10 @@ export default function App() {
           element={adminOnly(<SubmissionsReview />)}
         />
         <Route path="/admin/settings" element={adminOnly(<SystemSettings />)} />
-        <Route path="/admin/withdrawals" element={adminOnly(<Withdrawals />)} />
-        <Route path="/admin/deposits" element={adminOnly(<Deposits />)} />
-        <Route path="/admin/reports" element={adminOnly(<Reports />)} />
-        <Route path="/admin/reconciliation" element={adminOnly(<Reconciliation />)} />
+        <Route path="/admin/withdrawals" element={adminOnly(<Navigate to="/admin/operations?area=finance&view=payouts" replace />)} />
+        <Route path="/admin/deposits" element={adminOnly(<Navigate to="/admin/operations?area=recharge&view=approvals" replace />)} />
+        <Route path="/admin/reports" element={adminOnly(<Navigate to="/admin/operations?area=finance&view=reports" replace />)} />
+        <Route path="/admin/reconciliation" element={adminOnly(<Navigate to="/admin/operations?area=finance&view=reconciliation" replace />)} />
         <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </StoreCartProvider>

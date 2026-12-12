@@ -6,26 +6,81 @@ const SupportTicket = require("../models/SupportTicket");
 const Notification = require("../models/Notification");
 const ProductOrder = require("../models/ProductOrder");
 const User = require("../models/User");
+const SystemSetting = require("../models/SystemSetting");
+const AuditLog = require("../models/AuditLog");
+const withMongoTransaction = require("../utils/withMongoTransaction");
 const authMiddleware = require("../middleware/authMiddleware");
+const {
+  getCoolingUntil,
+  getTelegramBotUsername,
+  hashCredential,
+  isTelegramConfigured,
+  sendTelegramMessage,
+} = require("../services/telegramBot");
 
 router.use(authMiddleware);
+
+async function createTelegramLink(req, res, purpose) {
+  try {
+    if (!isTelegramConfigured()) {
+      return res.status(503).json({ message: "Telegram is not configured." });
+    }
+    const [botUsername, settings] = await Promise.all([
+      getTelegramBotUsername(),
+      SystemSetting.findOne({ key: "platform" }).select("telegramLinkExpiryMinutes"),
+    ]);
+    const token = crypto.randomBytes(32).toString("base64url");
+    const expiresAt = new Date(
+      Date.now() + (settings?.telegramLinkExpiryMinutes ?? 10) * 60 * 1000,
+    );
+    const user = await User.findByIdAndUpdate(
+      req.user.userId,
+      {
+        $set: {
+          telegramLinkTokenHash: hashCredential(token),
+          telegramLinkExpiresAt: expiresAt,
+          telegramLinkPurpose: purpose,
+        },
+      },
+      { new: true },
+    ).select("_id");
+    if (!user) return res.status(404).json({ message: "User not found." });
+
+    await AuditLog.create({
+      actorId: req.user.userId,
+      action: "telegram_link_requested",
+      targetType: "User",
+      targetId: user._id,
+      details: { purpose, expiresAt },
+    });
+    res.json({
+      linkUrl: `https://t.me/${botUsername}?start=${token}`,
+      expiresAt,
+    });
+  } catch (error) {
+    console.error("Telegram link creation error:", error.name || "Error");
+    res.status(error.statusCode || 500).json({
+      message: error.statusCode === 503
+        ? "Telegram is not configured."
+        : "Unable to create a Telegram link.",
+    });
+  }
+}
 
 router.get("/telegram/status", async (req, res) => {
   try {
     const user = await User.findById(req.user.userId)
-      .select("telegramUsername telegramConnectedAt supportAgentId")
+      .select("telegramUsername telegramConnectedAt telegramVerifiedAt supportAgentId")
       .populate("supportAgentId", "name phone telegramUsername");
     if (!user) return res.status(404).json({ message: "User not found." });
     res.json({
-      configured: Boolean(
-        process.env.TELEGRAM_BOT_USERNAME &&
-        process.env.TELEGRAM_BOT_TOKEN &&
-        process.env.TELEGRAM_WEBHOOK_SECRET
-      ),
+      configured: isTelegramConfigured(),
       telegram: {
         connected: Boolean(user.telegramConnectedAt),
+        verified: Boolean(user.telegramVerifiedAt),
         username: user.telegramUsername || "",
         connectedAt: user.telegramConnectedAt || null,
+        verifiedAt: user.telegramVerifiedAt || null,
       },
       agent: user.supportAgentId ? {
         id: user.supportAgentId._id,
@@ -40,37 +95,100 @@ router.get("/telegram/status", async (req, res) => {
   }
 });
 
-router.post("/telegram/link", async (req, res) => {
+router.post("/telegram/link", (req, res) => createTelegramLink(req, res, "support"));
+
+router.post("/telegram/verification-link", (req, res) =>
+  createTelegramLink(req, res, "verification"),
+);
+
+router.post("/telegram/unlink", async (req, res) => {
   try {
-    const botUsername = process.env.TELEGRAM_BOT_USERNAME;
-    if (
-      !botUsername ||
-      !process.env.TELEGRAM_BOT_TOKEN ||
-      !process.env.TELEGRAM_WEBHOOK_SECRET ||
-      !/^[A-Za-z0-9_]{5,32}$/.test(botUsername)
-    ) {
-      return res.status(503).json({ message: "Telegram linking is not configured." });
+    const user = await User.findById(req.user.userId).select(
+      "+telegramId telegramUsername telegramConnectedAt telegramVerifiedAt",
+    );
+    if (!user) return res.status(404).json({ message: "User not found." });
+    if (!user.telegramId) {
+      return res.status(409).json({ message: "No Telegram account is linked." });
     }
-    const token = crypto.randomBytes(32).toString("base64url");
-    const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
-    const user = await User.findByIdAndUpdate(
-      req.user.userId,
-      {
-        $set: {
-          telegramLinkTokenHash: crypto.createHash("sha256").update(token).digest("hex"),
-          telegramLinkExpiresAt: expiresAt,
-        },
+
+    const [settings] = await Promise.all([
+      SystemSetting.findOne({ key: "platform" }).select("withdrawalCoolingHours"),
+    ]);
+    const now = new Date();
+    const coolingHours = settings?.withdrawalCoolingHours ?? 24;
+    const update = {
+      $set: {
+        isVerified: false,
+        withdrawalCoolingUntil: getCoolingUntil(
+          now,
+          coolingHours,
+          user.withdrawalCoolingUntil,
+        ),
       },
+      $unset: {
+        telegramId: 1,
+        telegramUsername: 1,
+        telegramConnectedAt: 1,
+        telegramVerifiedAt: 1,
+        telegramVerificationChallengeExpiresAt: 1,
+        telegramLinkTokenHash: 1,
+        telegramLinkExpiresAt: 1,
+        telegramLinkPurpose: 1,
+      },
+    };
+    const updated = await User.findOneAndUpdate(
+      { _id: user._id, telegramId: user.telegramId },
+      update,
       { new: true },
     ).select("_id");
-    if (!user) return res.status(404).json({ message: "User not found." });
+    if (!updated) return res.status(409).json({ message: "Telegram account changed. Try again." });
+
+    await Promise.all([
+      AuditLog.create({
+        actorId: req.user.userId,
+        action: "telegram_unlinked",
+        targetType: "User",
+        targetId: user._id,
+        details: { withdrawalCoolingUntil: update.$set.withdrawalCoolingUntil },
+      }),
+      Notification.create({
+        userId: user._id,
+        title: "Telegram disconnected",
+        message: "Your Telegram account was disconnected. Withdrawals are temporarily on hold.",
+      }),
+    ]);
+    try {
+      await sendTelegramMessage(
+        user.telegramId,
+        "Your Telegram account was disconnected from your platform account.",
+      );
+    } catch (error) {
+      console.error("Telegram unlink notification failed:", error.name || "Error");
+    }
     res.json({
-      linkUrl: `https://t.me/${botUsername}?start=${token}`,
-      expiresAt,
+      message: "Telegram account disconnected.",
+      withdrawalCoolingUntil: update.$set.withdrawalCoolingUntil,
     });
   } catch (error) {
-    console.error("Telegram link creation error:", error);
-    res.status(500).json({ message: "Unable to create a Telegram link." });
+    console.error("Telegram unlink error:", error.name || "Error");
+    res.status(500).json({ message: "Unable to disconnect Telegram." });
+  }
+});
+
+router.get("/config", async (_req, res) => {
+  try {
+    const settings = await SystemSetting.findOne({ key: "platform" })
+      .select("supportFirstReplyMinutes supportResolveHours supportTicketCategories supportCannedReplies")
+      .lean();
+    res.json({
+      firstReplyMinutes: settings?.supportFirstReplyMinutes || 60,
+      resolveHours: settings?.supportResolveHours || 24,
+      categories: (settings?.supportTicketCategories || []).filter((item) => item.isActive !== false),
+      cannedReplies: settings?.supportCannedReplies || [],
+    });
+  } catch (error) {
+    console.error("Support config error:", error);
+    res.status(500).json({ message: "Unable to load support configuration." });
   }
 });
 
@@ -88,7 +206,7 @@ router.get("/tickets", async (req, res) => {
 
 router.post("/tickets", async (req, res) => {
   try {
-    const { subject, message, orderId } = req.body;
+    const { subject, message, orderId, category } = req.body;
     if (
       typeof subject !== "string" ||
       typeof message !== "string" ||
@@ -108,18 +226,72 @@ router.post("/tickets", async (req, res) => {
       if (!order) return res.status(404).json({ message: "Order not found." });
       relatedOrderId = order._id;
     }
-    const user = await User.findById(req.user.userId).select("supportAgentId");
-    const ticket = await SupportTicket.create({
-      userId: req.user.userId,
-      assignedAgentId: user?.supportAgentId,
-      subject: subject.trim(),
-      message: message.trim(),
-      messages: [{
-        senderId: req.user.userId,
-        senderRole: "user",
+    const ticket = await withMongoTransaction(async (session) => {
+      const user = await User.findById(req.user.userId)
+        .select("supportAgentId")
+        .session(session);
+      const settings = await SystemSetting.findOne({ key: "platform" })
+        .select("supportFirstReplyMinutes supportResolveHours supportTicketCategories agentMaxCustomersPerAgent")
+        .session(session);
+      const firstReplyMinutes = settings?.supportFirstReplyMinutes || 60;
+      const resolveHours = settings?.supportResolveHours || 24;
+      const now = new Date();
+      let assignedAgentId = user?.supportAgentId || null;
+      if (!assignedAgentId) {
+        const maxCustomers = settings?.agentMaxCustomersPerAgent || 0;
+        const candidates = await User.find({
+          role: "support_agent",
+          isActive: true,
+          "agentProfile.status": "active",
+          "collectionAccount.status": "Approved",
+        }).select("_id").session(session).lean();
+        const workloadRows = candidates.length
+          ? await User.aggregate([
+              { $match: { role: "user", supportAgentId: { $in: candidates.map((item) => item._id) } } },
+              { $group: { _id: "$supportAgentId", count: { $sum: 1 } } },
+            ]).session(session)
+          : [];
+        const workloads = new Map(workloadRows.map((row) => [String(row._id), row.count]));
+        const available = candidates
+          .filter((candidate) => !maxCustomers ||
+            (workloads.get(String(candidate._id)) || 0) < maxCustomers)
+          .sort((left, right) =>
+            (workloads.get(String(left._id)) || 0) -
+              (workloads.get(String(right._id)) || 0) ||
+            String(left._id).localeCompare(String(right._id)));
+        if (available[0]) {
+          assignedAgentId = available[0]._id;
+          await User.updateOne(
+            { _id: req.user.userId, role: "user" },
+            { $set: { supportAgentId: assignedAgentId } },
+            { session },
+          );
+        }
+      }
+      const cleanCategory = typeof category === "string" ? category.trim().slice(0, 80) : "";
+      const allowedCategories = (settings?.supportTicketCategories || [])
+        .filter((item) => item.isActive !== false)
+        .map((item) => item.name);
+      const normalizedCategory = cleanCategory &&
+        (!allowedCategories.length || allowedCategories.includes(cleanCategory))
+        ? cleanCategory
+        : "General";
+      const [created] = await SupportTicket.create([{
+        userId: req.user.userId,
+        assignedAgentId,
+        subject: subject.trim(),
         message: message.trim(),
-      }],
-      orderId: relatedOrderId,
+        category: normalizedCategory,
+        firstReplyDueAt: new Date(now.getTime() + firstReplyMinutes * 60 * 1000),
+        resolveDueAt: new Date(now.getTime() + resolveHours * 60 * 60 * 1000),
+        messages: [{
+          senderId: req.user.userId,
+          senderRole: "user",
+          message: message.trim(),
+        }],
+        orderId: relatedOrderId,
+      }], { session });
+      return created;
     });
     res.status(201).json({ message: "Support ticket submitted.", ticket });
   } catch (error) {

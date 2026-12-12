@@ -4,10 +4,10 @@ import { Banknote, Users } from "lucide-react";
 import Navbar from "../../components/Navbar";
 import API from "../../services/api";
 
-export default function AgentManagement() {
+export default function AgentManagement({ embedded = false } = {}) {
   const [agents, setAgents] = useState([]);
   const [financeOperators, setFinanceOperators] = useState([]);
-  const [customers, setCustomers] = useState([]);
+  const [reconciliation, setReconciliation] = useState(null);
   const [reviewNotes, setReviewNotes] = useState({});
   const [profileForms, setProfileForms] = useState({});
   const [trustDefaults, setTrustDefaults] = useState({});
@@ -19,13 +19,13 @@ export default function AgentManagement() {
   const load = useCallback(async () => {
     setError("");
     try {
-      const [agentResponse, customerResponse] = await Promise.all([
+      const [agentResponse, reconciliationResponse] = await Promise.all([
         API.get("/admin/agents"),
-        API.get("/admin/agent-customers"),
+        API.get("/admin/agents/reconciliation?page=1&limit=50"),
       ]);
       setAgents(agentResponse.data.supportAgents || []);
       setFinanceOperators(agentResponse.data.financeOperators || []);
-      setCustomers(customerResponse.data || []);
+      setReconciliation(reconciliationResponse.data);
       setTrustDefaults(agentResponse.data.agentTrustLimits || {});
       setProfileForms(Object.fromEntries(
         (agentResponse.data.supportAgents || []).map((agent) => [agent._id, {
@@ -56,25 +56,6 @@ export default function AgentManagement() {
   useEffect(() => {
     load();
   }, [load]);
-
-  const assignAgent = async (customer, supportAgentId) => {
-    setSavingId(String(customer._id));
-    setError("");
-    setNotice("");
-    try {
-      const { data } = await API.patch(`/admin/users/${customer._id}/support-agent`, {
-        supportAgentId: supportAgentId || null,
-      });
-      setCustomers((current) => current.map((item) =>
-        item._id === customer._id ? data.customer : item,
-      ));
-      setNotice(`Support assignment updated for ${customer.name}.`);
-    } catch (requestError) {
-      setError(requestError.response?.data?.message || "Unable to assign the support agent.");
-    } finally {
-      setSavingId("");
-    }
-  };
 
   const reviewAccount = async (agent, status) => {
     const reviewNote = (reviewNotes[agent._id] || "").trim();
@@ -165,8 +146,8 @@ export default function AgentManagement() {
 
   return (
     <>
-      <Navbar />
-      <main className="min-h-screen space-y-6 bg-[#0B132B] p-5 text-slate-100 md:p-8">
+      {!embedded && <Navbar />}
+      <main className={embedded ? "space-y-6" : "min-h-screen space-y-6 bg-[#0B132B] p-5 text-slate-100 md:p-8"}>
         <header className="flex flex-wrap items-end justify-between gap-4">
           <div>
             <p className="text-xs font-bold uppercase tracking-widest text-emerald-400">Admin / Staff controls</p>
@@ -193,200 +174,248 @@ export default function AgentManagement() {
             <h2 className="text-lg font-bold text-white">Collection accounts awaiting approval</h2>
             <p className="mt-1 text-sm text-slate-400">Approve an account only after checking that it is authorized for collections.</p>
           </div>
-          <div className="divide-y divide-slate-700/50">
-            {agents.filter((agent) => agent.collectionAccount?.status === "Pending").map((agent) => (
-              <article key={agent._id} className="grid gap-4 p-5 lg:grid-cols-[1fr_1fr_2fr_auto] lg:items-center">
-                <div>
-                  <p className="font-bold text-white">{agent.name}</p>
-                  <p className="text-xs text-slate-400">{agent.phone}</p>
-                </div>
-                <div className="text-sm text-slate-300">
-                  <p className="font-semibold">{agent.collectionAccount.method}</p>
-                  <p className="font-mono text-xs">{agent.collectionAccount.accountNumber}</p>
-                  <p className="text-xs text-slate-400">{agent.collectionAccount.accountName}</p>
-                </div>
-                <label className="text-xs text-slate-400">
-                  Verification note
-                  <input
-                    value={reviewNotes[agent._id] || ""}
-                    onChange={(event) => setReviewNotes((current) => ({ ...current, [agent._id]: event.target.value }))}
-                    maxLength={300}
-                    className="mt-1 w-full rounded-lg border border-slate-700 bg-[#0B132B] px-3 py-2 text-sm text-white"
-                    placeholder="Record what you verified"
-                  />
-                </label>
-                <div className="flex gap-2">
-                  <button type="button" disabled={savingId === agent._id} onClick={() => reviewAccount(agent, "Approved")} className="rounded-lg bg-emerald-600 px-3 py-2 text-xs font-bold text-white disabled:opacity-50">
-                    Approve
-                  </button>
-                  <button type="button" disabled={savingId === agent._id} onClick={() => reviewAccount(agent, "Rejected")} className="rounded-lg bg-rose-500/15 px-3 py-2 text-xs font-bold text-rose-300 disabled:opacity-50">
-                    Reject
-                  </button>
-                </div>
-              </article>
-            ))}
-            {!loading && !agents.some((agent) => agent.collectionAccount?.status === "Pending") && (
-              <p className="p-5 text-sm text-slate-400">No collection accounts are awaiting review.</p>
-            )}
-          </div>
-        </section>
-
-        <section className="overflow-hidden rounded-2xl border border-slate-700/50 bg-[#1C2541]">
-          <div className="border-b border-slate-700/50 p-5">
-            <h2 className="text-lg font-bold text-white">Customer support assignments</h2>
-            <p className="mt-1 text-sm text-slate-400">New tickets and eligible agent-collected deposits follow this assignment.</p>
-          </div>
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[640px] text-left text-sm">
+            <table className="w-full min-w-[1000px] text-left text-sm">
               <thead className="bg-[#0B132B] text-xs uppercase text-slate-400">
                 <tr>
-                  <th className="p-4">Customer</th>
-                  <th className="p-4">Assigned support agent</th>
+                  <th className="p-4">Agent</th>
+                  <th className="p-4">Payment account</th>
+                  <th className="p-4">Review note</th>
+                  <th className="p-4 text-right">Review account</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-700/50">
-                {customers.map((customer) => (
-                  <tr key={customer._id}>
+                {agents.filter((agent) => agent.collectionAccount?.status === "Pending").map((agent) => (
+                  <tr key={agent._id} className="align-top">
                     <td className="p-4">
-                      <p className="font-semibold text-white">{customer.name}</p>
-                      <p className="text-xs text-slate-400">{customer.phone}</p>
+                      <p className="font-semibold text-white">{agent.name}</p>
+                      <p className="mt-1 text-xs text-slate-400">{agent.phone}</p>
+                    </td>
+                    <td className="p-4 text-sm text-slate-300">
+                      <p className="font-semibold capitalize">{agent.collectionAccount.method}</p>
+                      <p className="mt-1 font-mono text-xs">{agent.collectionAccount.accountNumber}</p>
+                      <p className="mt-1 text-xs text-slate-400">{agent.collectionAccount.accountName}</p>
                     </td>
                     <td className="p-4">
-                      <select
-                        value={customer.supportAgentId?._id || ""}
-                        disabled={savingId === customer._id}
-                        onChange={(event) => assignAgent(customer, event.target.value)}
-                        aria-label={`Support agent for ${customer.name}`}
-                        className="w-full max-w-sm rounded-lg border border-slate-700 bg-[#0B132B] px-3 py-2 text-white disabled:opacity-50"
-                      >
-                        <option value="">No agent assigned</option>
-                        {agents.map((agent) => (
-                          <option key={agent._id} value={agent._id}>{agent.name} · {agent.phone}</option>
-                        ))}
-                      </select>
+                      <input
+                        aria-label={`Verification note for ${agent.name}`}
+                        value={reviewNotes[agent._id] || ""}
+                        onChange={(event) => setReviewNotes((current) => ({ ...current, [agent._id]: event.target.value }))}
+                        maxLength={300}
+                        className="w-full min-w-64 rounded-lg border border-slate-700 bg-[#0B132B] px-3 py-2 text-sm text-white"
+                        placeholder="Record what you verified"
+                      />
+                    </td>
+                    <td className="p-4">
+                      <div className="flex justify-end gap-2">
+                        <button type="button" disabled={savingId === agent._id} onClick={() => reviewAccount(agent, "Approved")} className="rounded-lg bg-emerald-600 px-3 py-2 text-xs font-bold text-white disabled:opacity-50">
+                          Approve
+                        </button>
+                        <button type="button" disabled={savingId === agent._id} onClick={() => reviewAccount(agent, "Rejected")} className="rounded-lg bg-rose-500/15 px-3 py-2 text-xs font-bold text-rose-300 disabled:opacity-50">
+                          Reject
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))}
-                {!loading && !customers.length && (
-                  <tr><td colSpan={2} className="p-6 text-center text-slate-400">No customers found.</td></tr>
+                {!loading && !agents.some((agent) => agent.collectionAccount?.status === "Pending") && (
+                  <tr><td colSpan={4} className="p-5 text-center text-sm text-slate-400">No collection accounts are awaiting review.</td></tr>
                 )}
               </tbody>
             </table>
           </div>
         </section>
 
-        <section className="grid gap-4 md:grid-cols-2">
-          <article className="rounded-2xl border border-slate-700/50 bg-[#1C2541] p-5">
-            <h2 className="flex items-center gap-2 font-bold text-white"><Users className="h-5 w-5 text-emerald-400" /> Support agents ({agents.length})</h2>
-            <p className="mt-2 text-sm text-slate-400">Set a trust level and its default capacity before activating collections. Collection accounts must also be approved.</p>
-            {agents.map((agent) => (
-              <div key={agent._id} className="mt-4 rounded-xl border border-slate-700/60 bg-[#0B132B] p-4">
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div>
-                    <p className="font-semibold text-white">{agent.name} · {agent.phone}</p>
-                    <p className="text-xs text-slate-400">
-                      Account: {agent.collectionAccount?.status || "not submitted"} · Account active: {agent.isActive ? "yes" : "no"}
-                    </p>
-                    <p className="text-xs text-slate-400">
-                      Overdue warnings: {agent.agentProfile?.overdueWarningCount || 0}
-                    </p>
-                    <p className="mt-1 text-xs text-slate-400">
-                      Reserved {((agent.agentProfile?.pendingAmountMinor || 0) / 100).toFixed(2)} ETB · Unsettled {((agent.agentProfile?.unsettledAmountMinor || 0) / 100).toFixed(2)} ETB
-                    </p>
-                  </div>
-                  <span className="rounded-full bg-slate-700 px-2 py-1 text-xs font-bold capitalize">{agent.agentProfile?.status || "limited"}</span>
-                </div>
-                <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                  <label className="flex items-center gap-2 text-xs text-slate-300">
-                    <input
-                      type="checkbox"
-                      checked={Boolean(profileForms[agent._id]?.isActive)}
-                      onChange={(event) => updateProfileField(agent._id, "isActive", event.target.checked)}
-                    />
-                    Account enabled
-                  </label>
-                  <label className="text-xs text-slate-400">
-                    Status
-                    <select value={profileForms[agent._id]?.status || "limited"} onChange={(event) => updateProfileField(agent._id, "status", event.target.value)} className="mt-1 w-full rounded-lg border border-slate-700 bg-[#1C2541] px-2 py-2 text-white">
-                      <option value="active">Active</option>
-                      <option value="limited">Limited</option>
-                      <option value="suspended">Suspended</option>
-                    </select>
-                  </label>
-                  <label className="text-xs text-slate-400">
-                    Trust level
-                    <select value={profileForms[agent._id]?.trustLevel || "new"} onChange={(event) => updateProfileField(agent._id, "trustLevel", event.target.value)} className="mt-1 w-full rounded-lg border border-slate-700 bg-[#1C2541] px-2 py-2 text-white">
-                      <option value="new">New</option>
-                      <option value="standard">Standard</option>
-                      <option value="trusted">Trusted</option>
-                    </select>
-                  </label>
-                  <label className="text-xs text-slate-400">
-                    Max unsettled (ETB)
-                    <input type="number" min="0.01" step="0.01" value={profileForms[agent._id]?.maxUnsettledAmountEtb || ""} onChange={(event) => updateProfileField(agent._id, "maxUnsettledAmountEtb", event.target.value)} className="mt-1 w-full rounded-lg border border-slate-700 bg-[#1C2541] px-2 py-2 text-white" />
-                  </label>
-                  <label className="text-xs text-slate-400">
-                    Settle within (hours)
-                    <input type="number" min="1" max="720" step="1" value={profileForms[agent._id]?.settleWithinHours || ""} onChange={(event) => updateProfileField(agent._id, "settleWithinHours", event.target.value)} className="mt-1 w-full rounded-lg border border-slate-700 bg-[#1C2541] px-2 py-2 text-white" />
-                  </label>
-                </div>
-                <div className="mt-3 grid gap-3 sm:grid-cols-3">
-                  <label className="flex items-center gap-2 text-xs text-slate-300">
-                    <input
-                      type="checkbox"
-                      checked={Boolean(profileForms[agent._id]?.agentFeeOverrideEnabled)}
-                      onChange={(event) => updateProfileField(agent._id, "agentFeeOverrideEnabled", event.target.checked)}
-                    />
-                    Override default agent fee
-                  </label>
-                  <label className="text-xs text-slate-400">
-                    Fee type
-                    <select
-                      value={profileForms[agent._id]?.agentFeeType || "fixed"}
-                      onChange={(event) => updateProfileField(agent._id, "agentFeeType", event.target.value)}
-                      className="mt-1 w-full rounded-lg border border-slate-700 bg-[#1C2541] px-2 py-2 text-white"
-                    >
-                      <option value="fixed">Fixed ETB per collection</option>
-                      <option value="percent">Percent of collection</option>
-                    </select>
-                  </label>
-                  <label className="text-xs text-slate-400">
-                    {profileForms[agent._id]?.agentFeeType === "percent" ? "Fee percentage" : "Fixed fee (ETB)"}
-                    <input
-                      type="number"
-                      min="0"
-                      max={profileForms[agent._id]?.agentFeeType === "percent" ? "100" : undefined}
-                      step="0.01"
-                      value={profileForms[agent._id]?.agentFeeValue ?? "0"}
-                      onChange={(event) => updateProfileField(agent._id, "agentFeeValue", event.target.value)}
-                      disabled={!profileForms[agent._id]?.agentFeeOverrideEnabled}
-                      className="mt-1 w-full rounded-lg border border-slate-700 bg-[#1C2541] px-2 py-2 text-white disabled:opacity-50"
-                    />
-                  </label>
-                </div>
-                <label className="mt-3 block text-xs text-slate-400">
-                  Reason for suspension or reactivation
-                  <input
-                    value={profileForms[agent._id]?.reason || ""}
-                    onChange={(event) => updateProfileField(agent._id, "reason", event.target.value)}
-                    maxLength={500}
-                    className="mt-1 w-full rounded-lg border border-slate-700 bg-[#1C2541] px-3 py-2 text-white"
-                    placeholder="Required when suspending or reactivating"
-                  />
-                </label>
-                <button type="button" disabled={savingId === agent._id} onClick={() => saveAgentProfile(agent)} className="mt-3 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-bold text-white disabled:opacity-50">
-                  Save capacity profile
-                </button>
+        {reconciliation && (
+          <section className="rounded-2xl border border-slate-700/50 bg-[#1C2541] p-5">
+            <h2 className="font-bold text-white">Agent counter reconciliation</h2>
+            <p className="mt-1 text-sm text-slate-400">
+              Reconciled {new Date(reconciliation.reconciledAt).toLocaleString()} · {reconciliation.mismatchCount} mismatches
+            </p>
+            {reconciliation.mismatches?.length > 0 ? (
+              <div className="mt-3 overflow-x-auto">
+                <table className="w-full min-w-[720px] text-left text-sm">
+                  <thead className="text-xs uppercase text-slate-400">
+                    <tr><th className="p-2">Agent</th><th className="p-2">Reserved: saved / expected</th><th className="p-2">Unsettled: saved / expected</th><th className="p-2">Overdue orders</th></tr>
+                  </thead>
+                  <tbody>
+                    {reconciliation.mismatches.map((item) => (
+                      <tr key={item.agentId} className="border-t border-slate-700/50">
+                        <td className="p-2">{item.name} · {item.phone}</td>
+                        <td className="p-2">{(item.pendingAmountMinor / 100).toFixed(2)} / {(item.expectedPendingAmountMinor / 100).toFixed(2)} ETB</td>
+                        <td className="p-2">{(item.unsettledAmountMinor / 100).toFixed(2)} / {(item.expectedUnsettledAmountMinor / 100).toFixed(2)} ETB</td>
+                        <td className="p-2">{item.overdueCount}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
-            ))}
-          </article>
-          <article className="rounded-2xl border border-slate-700/50 bg-[#1C2541] p-5">
+            ) : (
+              <p className="mt-3 text-sm text-emerald-300">No stored-counter mismatches found.</p>
+            )}
+          </section>
+        )}
+
+        <section className="overflow-hidden rounded-2xl border border-slate-700/50 bg-[#1C2541]">
+          <div className="border-b border-slate-700/50 p-5">
+            <h2 className="flex items-center gap-2 font-bold text-white"><Users className="h-5 w-5 text-emerald-400" /> Support agents ({agents.length})</h2>
+            <p className="mt-2 text-sm text-slate-400">Set trust, capacity, fees, and account status. Collection accounts must be approved before activation.</p>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[1500px] text-left text-xs">
+              <thead className="bg-[#0B132B] uppercase text-slate-400">
+                <tr>
+                  <th className="p-4">Agent and account</th>
+                  <th className="p-4">Risk and balances</th>
+                  <th className="p-4">Account access</th>
+                  <th className="p-4">Profile and trust level</th>
+                  <th className="p-4">Collection limits</th>
+                  <th className="p-4">Custom fee</th>
+                  <th className="p-4">Change reason</th>
+                  <th className="p-4">Save changes</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-700/50">
+                {agents.map((agent) => (
+                  <tr key={agent._id} className="align-top">
+                    <td className="p-4">
+                      <p className="font-semibold text-white">{agent.name}</p>
+                      <p className="mt-1 text-slate-400">{agent.phone}</p>
+                      <p className="mt-3 text-slate-300">Collection: {agent.collectionAccount?.status || "not submitted"}</p>
+                      <p className="mt-1 text-slate-400">Account enabled: {agent.isActive ? "Yes" : "No"}</p>
+                    </td>
+                    <td className="space-y-1 p-4 text-slate-300">
+                      <p>Profile: <span className="capitalize">{agent.agentProfile?.status || "limited"}</span></p>
+                      <p>Risk: {agent.agentProfile?.riskScore ?? 0}/100</p>
+                      <p>Overdue now / warnings: {agent.agentProfile?.overdueCount || 0} / {agent.agentProfile?.overdueWarningCount || 0}</p>
+                      <p>Reserved: {((agent.agentProfile?.pendingAmountMinor || 0) / 100).toFixed(2)} ETB</p>
+                      <p>Unsettled: {((agent.agentProfile?.unsettledAmountMinor || 0) / 100).toFixed(2)} ETB</p>
+                    </td>
+                    <td className="p-4">
+                      <label className="flex items-center gap-2 text-slate-300">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(profileForms[agent._id]?.isActive)}
+                          onChange={(event) => updateProfileField(agent._id, "isActive", event.target.checked)}
+                        />
+                        Enabled
+                      </label>
+                    </td>
+                    <td className="space-y-3 p-4">
+                      <label className="block text-slate-400">
+                        Status
+                        <select value={profileForms[agent._id]?.status || "limited"} onChange={(event) => updateProfileField(agent._id, "status", event.target.value)} className="mt-1 w-full min-w-32 rounded-lg border border-slate-700 bg-[#0B132B] px-2 py-2 text-white">
+                          <option value="active">Active</option>
+                          <option value="limited">Limited</option>
+                          <option value="suspended">Suspended</option>
+                        </select>
+                      </label>
+                      <label className="block text-slate-400">
+                        Trust
+                        <select value={profileForms[agent._id]?.trustLevel || "new"} onChange={(event) => updateProfileField(agent._id, "trustLevel", event.target.value)} className="mt-1 w-full min-w-32 rounded-lg border border-slate-700 bg-[#0B132B] px-2 py-2 text-white">
+                          <option value="new">New</option>
+                          <option value="standard">Standard</option>
+                          <option value="trusted">Trusted</option>
+                        </select>
+                      </label>
+                    </td>
+                    <td className="space-y-3 p-4">
+                      <label className="block text-slate-400">
+                        Max unsettled (ETB)
+                        <input type="number" min="0.01" step="0.01" value={profileForms[agent._id]?.maxUnsettledAmountEtb || ""} onChange={(event) => updateProfileField(agent._id, "maxUnsettledAmountEtb", event.target.value)} className="mt-1 w-full min-w-32 rounded-lg border border-slate-700 bg-[#0B132B] px-2 py-2 text-white" />
+                      </label>
+                      <label className="block text-slate-400">
+                        Settle within (hours)
+                        <input type="number" min="1" max="720" step="1" value={profileForms[agent._id]?.settleWithinHours || ""} onChange={(event) => updateProfileField(agent._id, "settleWithinHours", event.target.value)} className="mt-1 w-full min-w-32 rounded-lg border border-slate-700 bg-[#0B132B] px-2 py-2 text-white" />
+                      </label>
+                    </td>
+                    <td className="space-y-3 p-4">
+                      <label className="flex items-center gap-2 text-slate-300">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(profileForms[agent._id]?.agentFeeOverrideEnabled)}
+                          onChange={(event) => updateProfileField(agent._id, "agentFeeOverrideEnabled", event.target.checked)}
+                        />
+                        Override default fee
+                      </label>
+                      <label className="block text-slate-400">
+                        Fee type
+                        <select value={profileForms[agent._id]?.agentFeeType || "fixed"} onChange={(event) => updateProfileField(agent._id, "agentFeeType", event.target.value)} className="mt-1 w-full min-w-44 rounded-lg border border-slate-700 bg-[#0B132B] px-2 py-2 text-white">
+                          <option value="fixed">Fixed ETB per collection</option>
+                          <option value="percent">Percent of collection</option>
+                        </select>
+                      </label>
+                      <label className="block text-slate-400">
+                        {profileForms[agent._id]?.agentFeeType === "percent" ? "Fee percentage" : "Fixed fee (ETB)"}
+                        <input
+                          type="number"
+                          min="0"
+                          max={profileForms[agent._id]?.agentFeeType === "percent" ? "100" : undefined}
+                          step="0.01"
+                          value={profileForms[agent._id]?.agentFeeValue ?? "0"}
+                          onChange={(event) => updateProfileField(agent._id, "agentFeeValue", event.target.value)}
+                          disabled={!profileForms[agent._id]?.agentFeeOverrideEnabled}
+                          className="mt-1 w-full min-w-36 rounded-lg border border-slate-700 bg-[#0B132B] px-2 py-2 text-white disabled:opacity-50"
+                        />
+                      </label>
+                    </td>
+                    <td className="p-4">
+                      <label className="block text-slate-400">
+                        Reason
+                        <input
+                          value={profileForms[agent._id]?.reason || ""}
+                          onChange={(event) => updateProfileField(agent._id, "reason", event.target.value)}
+                          maxLength={500}
+                          className="w-full min-w-48 rounded-lg border border-slate-700 bg-[#0B132B] px-3 py-2 text-white"
+                          placeholder="Required when suspending/reactivating"
+                        />
+                      </label>
+                    </td>
+                    <td className="p-4">
+                      <button type="button" disabled={savingId === agent._id} onClick={() => saveAgentProfile(agent)} className="whitespace-nowrap rounded-lg bg-emerald-600 px-3 py-2 text-xs font-bold text-white disabled:opacity-50">
+                        {savingId === agent._id ? "Saving..." : "Save profile"}
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+                {!loading && !agents.length && (
+                  <tr><td colSpan={8} className="p-6 text-center text-slate-400">No support agents found.</td></tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <section className="overflow-hidden rounded-2xl border border-slate-700/50 bg-[#1C2541]">
+          <div className="border-b border-slate-700/50 p-5">
             <h2 className="flex items-center gap-2 font-bold text-white"><Banknote className="h-5 w-5 text-emerald-400" /> Finance operators ({financeOperators.length})</h2>
             <p className="mt-2 text-sm text-slate-400">Only these operators can submit payout references and transfer evidence; admins verify completion.</p>
-            {financeOperators.map((operator) => (
-              <p key={operator._id} className="mt-3 text-sm text-slate-300">{operator.name} · {operator.phone}</p>
-            ))}
-          </article>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[560px] text-left text-sm">
+              <thead className="bg-[#0B132B] text-xs uppercase text-slate-400">
+                <tr>
+                  <th className="p-4">Name</th>
+                  <th className="p-4">Phone</th>
+                  <th className="p-4">Access role</th>
+                  <th className="p-4">Account status</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-700/50">
+                {financeOperators.map((operator) => (
+                  <tr key={operator._id}>
+                    <td className="p-4 font-medium text-white">{operator.name}</td>
+                    <td className="p-4 text-slate-300">{operator.phone}</td>
+                    <td className="p-4 text-slate-300">Finance operator</td>
+                    <td className="p-4"><span className="rounded-full bg-emerald-500/10 px-2.5 py-1 text-xs font-semibold text-emerald-300">Active</span></td>
+                  </tr>
+                ))}
+                {!loading && !financeOperators.length && (
+                  <tr><td colSpan={4} className="p-6 text-center text-slate-400">No active finance operators.</td></tr>
+                )}
+              </tbody>
+            </table>
+          </div>
         </section>
       </main>
     </>

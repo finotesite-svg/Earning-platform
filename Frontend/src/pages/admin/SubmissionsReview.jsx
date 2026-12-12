@@ -89,11 +89,11 @@ export default function SubmissionsReview() {
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-700/60 bg-slate-800/30 text-slate-400 text-sm">
-                  <th className="p-4 font-semibold">User</th>
-                  <th className="p-4 font-semibold">Task Title</th>
-                  <th className="p-4 font-semibold">Proof / Link</th>
-                  <th className="p-4 font-semibold">Review / Appeal</th>
-                  <th className="p-4 font-semibold">Status</th>
+                  <th className="p-4 font-semibold">Customer</th>
+                  <th className="p-4 font-semibold">Task</th>
+                  <th className="p-4 font-semibold">Submitted proof</th>
+                  <th className="p-4 font-semibold">Review notes / appeal</th>
+                  <th className="p-4 font-semibold">Submission status</th>
                   <th className="p-4 font-semibold text-right">Actions</th>
                 </tr>
               </thead>

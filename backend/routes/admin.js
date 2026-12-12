@@ -1,11 +1,13 @@
 const express = require("express");
 const mongoose = require("mongoose");
 const crypto = require("node:crypto");
+const bcrypt = require("bcryptjs");
 const router = express.Router();
 const Task = require("../models/Task");
 const TaskSubmission = require("../models/TaskSubmission");
 const WithdrawalRequest = require("../models/WithdrawalRequest");
 const User = require("../models/User");
+const AuthSession = require("../models/AuthSession");
 const Notification = require("../models/Notification");
 const SystemSetting = require("../models/SystemSetting");
 const UserPlan = require("../models/UserPlan");
@@ -21,6 +23,7 @@ const PaymentReservation = require("../models/PaymentReservation");
 const Referral = require("../models/Referral");
 const { reconcileWallets } = require("../services/walletReconciliation");
 const {
+  deleteEvidence,
   readEvidence,
   streamEvidence,
 } = require("../services/receiptEvidence");
@@ -43,7 +46,7 @@ const defaultRechargeTiers = require("../config/defaultRechargeTiers");
 const { isInvestmentReturnsEnabled } = require("../config/investmentCyclePolicy");
 const defaultSiteContent = require("../config/defaultSiteContent");
 const validateBody = require("../middleware/validateBody");
-const { financialSchemas } = require("../validation/requestSchemas");
+const { adminUserSchemas, financialSchemas } = require("../validation/requestSchemas");
 const {
   calculateAllowedTaskRewardMinor,
   getDayKey,
@@ -51,6 +54,10 @@ const {
 } = require("../utils/taskPlanPolicy");
 const { parseAgentStatementCsv } = require("../services/agentStatementCsv");
 const { calculateAgentFeeMinor, resolveAgentFee } = require("../services/agentFees");
+const { calculateAgentRiskScore } = require("../services/agentRisk");
+const { reconcileAgentCounters } = require("../services/agentReconciliation");
+const { hashCredential } = require("../services/telegramBot");
+const { isStrongPassword, passwordPolicyMessage } = require("../utils/passwordPolicy");
 
 router.use(authMiddleware, authorizeRoles("admin"));
 
@@ -214,7 +221,7 @@ router.get("/users", async (req, res) => {
     const search = typeof req.query.search === "string"
       ? req.query.search.trim().slice(0, 100)
       : "";
-    const status = ["active", "blocked"].includes(req.query.status)
+    const status = ["active", "blocked", "archived"].includes(req.query.status)
       ? req.query.status
       : "all";
     const role = ["user", "admin", "support_agent", "finance_operator"].includes(req.query.role)
@@ -228,13 +235,22 @@ router.get("/users", async (req, res) => {
         { phone: { $regex: escapedSearch, $options: "i" } },
       ];
     }
-    if (status !== "all") filter.isActive = status === "active";
+    if (status === "active") {
+      filter.isActive = true;
+      filter.deletedAt = { $exists: false };
+    } else if (status === "blocked") {
+      filter.isActive = false;
+      filter.deletedAt = { $exists: false };
+    } else if (status === "archived") {
+      filter.deletedAt = { $exists: true };
+    }
     if (role !== "all") filter.role = role;
 
-    const [users, total, totalUsers, activeUsers, blockedUsers, adminUsers] =
+    const [users, total, totalUsers, activeUsers, blockedUsers, adminUsers, archivedUsers] =
       await Promise.all([
         User.find(filter)
-          .select("name phone role isActive isVerified balance supportAgentId createdAt")
+          .select("name phone role isActive deletedAt isVerified telegramVerifiedAt balance supportAgentId createdAt")
+          .populate("supportAgentId", "name phone")
           .sort({ createdAt: -1 })
           .skip((page - 1) * limit)
           .limit(limit)
@@ -242,21 +258,344 @@ router.get("/users", async (req, res) => {
         User.countDocuments(filter),
         User.countDocuments(),
         User.countDocuments({ isActive: true }),
-        User.countDocuments({ isActive: false }),
+        User.countDocuments({ isActive: false, deletedAt: { $exists: false } }),
         User.countDocuments({ role: "admin" }),
+        User.countDocuments({ deletedAt: { $exists: true } }),
     ]);
+    const supportAgents = await User.find({
+      role: "support_agent",
+      isActive: true,
+      deletedAt: { $exists: false },
+      "agentProfile.status": "active",
+    })
+      .select("name phone")
+      .sort({ name: 1 })
+      .lean();
     res.json({
       users,
+      supportAgents,
       pagination: {
         page,
         limit,
         total,
         pages: Math.max(Math.ceil(total / limit), 1),
       },
-      summary: { totalUsers, activeUsers, blockedUsers, adminUsers },
+      summary: { totalUsers, activeUsers, blockedUsers, adminUsers, archivedUsers },
     });
   } catch (error) {
     res.status(500).json({ message: "Unable to load users." });
+  }
+});
+
+router.post("/users", validateBody(adminUserSchemas.create), async (req, res) => {
+  try {
+    const { name, phone, password } = req.body;
+    if (!isStrongPassword(password)) {
+      return res.status(400).json({ message: passwordPolicyMessage });
+    }
+    const user = await User.create({
+      name,
+      phone,
+      password: await bcrypt.hash(password, 12),
+      role: "user",
+      referralCode: `EP${crypto.randomBytes(6).toString("hex").toUpperCase()}`,
+    });
+    await AuditLog.create({
+      adminId: req.user.userId,
+      action: "user_create",
+      targetType: "User",
+      targetId: user._id,
+      details: { name: user.name, phone: user.phone },
+    });
+    res.status(201).json({
+      message: "User created successfully.",
+      user: {
+        _id: user._id,
+        name: user.name,
+        phone: user.phone,
+        role: user.role,
+        isActive: user.isActive,
+        createdAt: user.createdAt,
+      },
+    });
+  } catch (error) {
+    if (error.code === 11000) {
+      return res.status(409).json({ message: "A user with that phone number or referral code already exists." });
+    }
+    console.error("Admin user creation error:", error);
+    res.status(500).json({ message: "Unable to create user." });
+  }
+});
+
+router.patch("/users/:id", validateBody(adminUserSchemas.update), async (req, res) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(400).json({ message: "Invalid user ID." });
+    }
+    const target = await User.findById(req.params.id).select("deletedAt phone");
+    if (!target) return res.status(404).json({ message: "User not found." });
+    if (target.deletedAt) {
+      return res.status(409).json({ message: "Restore the archived user before editing the profile." });
+    }
+    const updates = {};
+    if (req.body.name !== undefined) updates.name = req.body.name;
+    const phoneChanged = req.body.phone !== undefined && req.body.phone !== target.phone;
+    if (req.body.phone !== undefined) updates.phone = req.body.phone;
+    if (phoneChanged) updates.isVerified = false;
+    const update = { $set: updates };
+    if (phoneChanged) update.$unset = { telegramVerifiedAt: 1 };
+    const user = await User.findByIdAndUpdate(
+      req.params.id,
+      update,
+      { new: true, runValidators: true },
+    ).select("name phone role isActive deletedAt isVerified telegramVerifiedAt balance supportAgentId createdAt");
+    if (!user) return res.status(404).json({ message: "User not found." });
+    await AuditLog.create({
+      adminId: req.user.userId,
+      action: "user_profile_update",
+      targetType: "User",
+      targetId: user._id,
+      details: { ...updates, verificationReset: phoneChanged },
+    });
+    res.json({ message: "User profile updated.", user });
+  } catch (error) {
+    if (error.code === 11000) {
+      return res.status(409).json({ message: "A user with that phone number already exists." });
+    }
+    console.error("Admin user profile update error:", error);
+    res.status(500).json({ message: "Unable to update user profile." });
+  }
+});
+
+router.delete("/users/:id/permanent", validateBody(adminUserSchemas.hardDelete), async (req, res) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(400).json({ message: "Invalid user ID." });
+    }
+    if (req.params.id === String(req.user.userId)) {
+      return res.status(400).json({ message: "You cannot delete your own account." });
+    }
+    const deletion = await withMongoTransaction(async (session) => {
+      const target = await User.findById(req.params.id).session(session);
+      if (!target) {
+        const error = new Error("User not found.");
+        error.statusCode = 404;
+        throw error;
+      }
+      if (target.role !== "user") {
+        const error = new Error("Only customer accounts can be permanently deleted. Staff accounts must be managed through their role-specific controls.");
+        error.statusCode = 409;
+        throw error;
+      }
+
+      const [pendingDeposits, pendingWithdrawals, activeReservations, activeInvestments, activePlans, activeOrders] =
+        await Promise.all([
+          DepositRequest.countDocuments({ userId: target._id, status: "Pending" }).session(session),
+          WithdrawalRequest.countDocuments({
+            userId: target._id,
+            status: { $in: ["Pending", "Processing", "Awaiting Verification"] },
+          }).session(session),
+          PaymentReservation.countDocuments({
+            userId: target._id,
+            status: { $in: ["Reserved", "PaymentSubmitted"] },
+          }).session(session),
+          Investment.countDocuments({ userId: target._id, status: "Active" }).session(session),
+          UserPlan.countDocuments({ userId: target._id, status: "Active" }).session(session),
+          ProductOrder.countDocuments({
+            userId: target._id,
+            status: { $nin: ["Completed", "Cancelled", "Refunded"] },
+          }).session(session),
+        ]);
+      if (pendingDeposits || pendingWithdrawals || activeReservations || activeInvestments || activePlans || activeOrders) {
+        const error = new Error("Resolve pending payments, active investments or plans, and open store orders before permanently deleting this account.");
+        error.statusCode = 409;
+        error.blockers = {
+          pendingDeposits,
+          pendingWithdrawals,
+          activeReservations,
+          activeInvestments,
+          activePlans,
+          activeOrders,
+        };
+        throw error;
+      }
+
+      const [deposits, orders, submissions, userPlans] = await Promise.all([
+        DepositRequest.find({ userId: target._id })
+          .select("_id paymentEvidenceStorageKey collectionEvidenceStorageKey")
+          .session(session)
+          .lean(),
+        ProductOrder.find({ userId: target._id }).select("_id").session(session).lean(),
+        TaskSubmission.find({ userId: target._id }).select("taskId status").session(session).lean(),
+        UserPlan.find({ userId: target._id }).distinct("_id").session(session),
+      ]);
+      const evidenceKeys = deposits.flatMap((deposit) => [
+        deposit.paymentEvidenceStorageKey,
+        deposit.collectionEvidenceStorageKey,
+      ]).filter(Boolean);
+      const depositIds = deposits.map((deposit) => deposit._id);
+      const orderIds = orders.map((order) => order._id);
+      const activeReservationsByTask = new Map();
+      for (const submission of submissions) {
+        if (["In Progress", "Pending", "Appealed"].includes(submission.status)) {
+          const taskId = String(submission.taskId);
+          activeReservationsByTask.set(taskId, (activeReservationsByTask.get(taskId) || 0) + 1);
+        }
+      }
+      for (const [taskId, count] of activeReservationsByTask) {
+        const update = await Task.updateOne(
+          { _id: taskId, reservedCount: { $gte: count } },
+          { $inc: { reservedCount: -count } },
+          { session },
+        );
+        if (update.modifiedCount !== 1 && await Task.exists({ _id: taskId }).session(session)) {
+          const error = new Error("Task reservation counters do not match this account's active submissions; reconcile them before deleting.");
+          error.statusCode = 409;
+          throw error;
+        }
+      }
+      if (depositIds.length) {
+        await AgentSettlement.updateMany(
+          { depositRequestIds: { $in: depositIds } },
+          { $pull: { depositRequestIds: { $in: depositIds } } },
+          { session },
+        );
+        await AgentStatementLine.updateMany(
+          { depositRequestId: { $in: depositIds } },
+          {
+            $set: {
+              status: "unmatched",
+              matchReason: "Matched customer deposit was permanently deleted.",
+            },
+            $unset: { depositRequestId: 1 },
+          },
+          { session },
+        );
+      }
+      if (orderIds.length) {
+        await SupportTicket.updateMany(
+          { orderId: { $in: orderIds } },
+          { $unset: { orderId: 1 } },
+          { session },
+        );
+      }
+      await User.updateMany(
+        { referredBy: target._id },
+        { $unset: { referredBy: 1 } },
+        { session },
+      );
+      await LedgerEntry.updateMany(
+        {
+          userId: { $ne: target._id },
+          $or: [
+            { "reference.purchaserId": target._id },
+            { "reference.userPlanId": { $in: userPlans } },
+          ],
+        },
+        { $unset: { "reference.purchaserId": 1, "reference.userPlanId": 1 } },
+        { session },
+      );
+
+      const deletedCounts = {};
+      const ownedRecords = [
+        ["authSessions", AuthSession],
+        ["deposits", DepositRequest],
+        ["withdrawals", WithdrawalRequest],
+        ["reservations", PaymentReservation],
+        ["taskSubmissions", TaskSubmission],
+        ["taskPlans", UserPlan],
+        ["investments", Investment],
+        ["storeOrders", ProductOrder],
+        ["storeReviews", ProductReview],
+        ["paymentEvents", PaymentEvent],
+        ["notifications", Notification],
+        ["supportTickets", SupportTicket],
+        ["vipMemberships", VipMembership],
+      ];
+      for (const [key, Model] of ownedRecords) {
+        const result = await Model.deleteMany({ userId: target._id }, { session });
+        deletedCounts[key] = result.deletedCount || 0;
+      }
+      const referralResult = await Referral.deleteMany({
+        $or: [{ referrerId: target._id }, { referredUserId: target._id }],
+      }, { session });
+      deletedCounts.referrals = referralResult.deletedCount || 0;
+      const ledgerResult = await LedgerEntry.deleteMany({ userId: target._id }, { session });
+      deletedCounts.ledgerEntries = ledgerResult.deletedCount || 0;
+      const reviewResult = orderIds.length
+        ? await ProductReview.deleteMany({ orderId: { $in: orderIds } }, { session })
+        : { deletedCount: 0 };
+      deletedCounts.storeReviews += reviewResult.deletedCount || 0;
+      await AuditLog.deleteMany({
+        $or: [
+          { adminId: target._id },
+          { actorId: target._id },
+          { targetId: target._id },
+        ],
+      }, { session });
+      await target.deleteOne({ session });
+      await AuditLog.create([{
+        adminId: req.user.userId,
+        actorId: req.user.userId,
+        action: "user_permanent_delete",
+        targetType: "User",
+        targetId: target._id,
+        details: { reason: req.body.reason, deletedCounts },
+      }], { session });
+      return { evidenceKeys, deletedCounts };
+    });
+    for (const key of new Set(deletion.evidenceKeys)) {
+      try {
+        await deleteEvidence(key);
+      } catch (error) {
+        console.error("Permanent user deletion evidence cleanup failed:", error.name);
+        return res.status(500).json({
+          message: "The account and database records were deleted, but stored receipt evidence cleanup failed. Contact an administrator.",
+        });
+      }
+    }
+    res.json({
+      message: "User and linked account records permanently deleted.",
+      deletedCounts: deletion.deletedCounts,
+    });
+  } catch (error) {
+    console.error("Admin permanent user deletion error:", error);
+    res.status(error.statusCode || 500).json({
+      message: error.statusCode ? error.message : "Unable to permanently delete user.",
+      ...(error.blockers ? { blockers: error.blockers } : {}),
+    });
+  }
+});
+
+router.patch("/users/:id/restore", async (req, res) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(400).json({ message: "Invalid user ID." });
+    }
+    const target = await User.findById(req.params.id).select("role deletedAt");
+    if (!target) return res.status(404).json({ message: "User not found." });
+    if (!target.deletedAt) return res.status(409).json({ message: "User is not archived." });
+    if (target.role === "support_agent") {
+      return res.status(409).json({
+        message: "Restore support agents through Agent Management so capacity and collection checks are applied.",
+      });
+    }
+    const user = await User.findOneAndUpdate(
+      { _id: target._id, deletedAt: { $exists: true } },
+      { $set: { isActive: true }, $unset: { deletedAt: 1 } },
+      { new: true, runValidators: true },
+    ).select("name phone role isActive deletedAt isVerified telegramVerifiedAt balance supportAgentId createdAt");
+    await AuditLog.create({
+      adminId: req.user.userId,
+      action: "user_restore",
+      targetType: "User",
+      targetId: user._id,
+      details: {},
+    });
+    res.json({ message: "User restored.", user });
+  } catch (error) {
+    console.error("Admin user restore error:", error);
+    res.status(500).json({ message: "Unable to restore user." });
   }
 });
 
@@ -276,7 +615,7 @@ router.get("/users/:id/details", async (req, res) => {
       riskReviews,
     ] = await Promise.all([
         User.findById(userId)
-          .select("name phone role isActive isVerified balance ledgerOpeningBalance referralCode referredBy supportAgentId telegramUsername telegramConnectedAt paymentAccounts createdAt updatedAt dailyStreak lastDailyClaimAt")
+            .select("name phone role isActive deletedAt isVerified telegramVerifiedAt withdrawalCoolingUntil balance ledgerOpeningBalance referralCode referredBy supportAgentId telegramUsername telegramConnectedAt paymentAccounts createdAt updatedAt dailyStreak lastDailyClaimAt")
           .populate("referredBy", "name phone")
           .lean(),
         LedgerEntry.find({ userId })
@@ -333,6 +672,85 @@ router.get("/users/:id/details", async (req, res) => {
   }
 });
 
+router.post("/users/:id/recovery-code", async (req, res) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(400).json({ message: "Invalid user ID." });
+    }
+    const reason = typeof req.body?.reason === "string" ? req.body.reason.trim() : "";
+    if (reason.length < 10 || reason.length > 500) {
+      return res.status(400).json({
+        message: "Provide a written recovery reason between 10 and 500 characters.",
+      });
+    }
+
+    const recoveryCode = String(crypto.randomInt(100000, 1000000));
+    const now = new Date();
+    const user = await withMongoTransaction(async (session) => {
+      const recoveredUser = await User.findByIdAndUpdate(
+        req.params.id,
+        {
+          $set: {
+            resetPasswordToken: hashCredential(recoveryCode),
+            resetPasswordExpiry: new Date(now.getTime() + 10 * 60 * 1000),
+            resetPasswordAttempts: 0,
+            resetPasswordLockedUntil: null,
+            resetPasswordRequestedAt: now,
+            resetPasswordRequestWindowStartedAt: now,
+            resetPasswordRequestCount: 1,
+            resetPasswordAdminRecovery: true,
+          },
+        },
+        { new: true, session },
+      ).select("_id");
+      if (!recoveredUser) {
+        const error = new Error("User not found.");
+        error.statusCode = 404;
+        throw error;
+      }
+
+      await AuditLog.create([{
+        adminId: req.user.userId,
+        actorId: req.user.userId,
+        action: "admin_recovery_code_issued",
+        targetType: "User",
+        targetId: recoveredUser._id,
+        details: { reason },
+      }], { session });
+      await Notification.create([{
+        userId: recoveredUser._id,
+        title: "Account recovery started",
+        message: "An administrator issued a one-time password recovery code. Contact support to receive it.",
+      }], { session });
+      return recoveredUser;
+    });
+
+    res.json({
+      message: "Recovery code issued. Share it with the user out of band; it is shown only once.",
+      recoveryCode,
+      expiresAt: new Date(now.getTime() + 10 * 60 * 1000),
+      userId: user._id,
+    });
+  } catch (error) {
+    console.error("Admin password recovery error:", error.name || "Error");
+    res.status(error.statusCode || 500).json({
+      message: error.statusCode === 404 ? error.message : "Unable to issue a recovery code.",
+    });
+  }
+});
+
+router.get("/agents/reconciliation", async (req, res) => {
+  try {
+    const page = Math.max(Number.parseInt(req.query.page, 10) || 1, 1);
+    const limit = Math.min(Math.max(Number.parseInt(req.query.limit, 10) || 50, 1), 200);
+    const report = await reconcileAgentCounters({ page, limit });
+    res.json(report);
+  } catch (error) {
+    console.error("Agent counter reconciliation error:", error);
+    res.status(500).json({ message: "Unable to reconcile agent counters." });
+  }
+});
+
 router.get("/agents", async (_req, res) => {
   try {
     const [supportAgents, financeOperators, platformSettings] = await Promise.all([
@@ -348,8 +766,38 @@ router.get("/agents", async (_req, res) => {
         .select("agentTrustLimits agentSuspensionWarningThreshold agentMaxCustomersPerAgent")
         .lean(),
     ]);
+    const enrichedAgents = await Promise.all(supportAgents.map(async (agent) => {
+      const [overdueCount, settlements, rejectedSettlements, mismatches] = await Promise.all([
+        DepositRequest.countDocuments({
+          collectionAgentId: agent._id,
+          status: "Pending",
+          collectionStatus: { $in: ["Collected", "Submitted for Settlement"] },
+          dueAt: { $lte: new Date() },
+        }),
+        AgentSettlement.countDocuments({ agentId: agent._id }),
+        AgentSettlement.countDocuments({ agentId: agent._id, status: "Rejected" }),
+        DepositRequest.countDocuments({
+          collectionAgentId: agent._id,
+          status: "Pending",
+          statementMatchStatus: "unmatched",
+        }),
+      ]);
+      return {
+        ...agent,
+        agentProfile: {
+          ...agent.agentProfile,
+          riskScore: calculateAgentRiskScore({
+            overdueCount,
+            rejectedSettlements,
+            totalSettlements: settlements,
+            mismatchedCollections: mismatches,
+          }),
+          overdueCount,
+        },
+      };
+    }));
     res.json({
-      supportAgents,
+      supportAgents: enrichedAgents,
       financeOperators,
       agentTrustLimits: platformSettings?.agentTrustLimits || {},
       agentSuspensionWarningThreshold: platformSettings?.agentSuspensionWarningThreshold || null,
@@ -411,7 +859,7 @@ router.patch("/agents/:id/profile", async (req, res) => {
       const agent = await User.findOne({
         _id: req.params.id,
         role: "support_agent",
-      }).select("name phone isActive collectionAccount agentProfile").session(session);
+      }).select("name phone isActive deletedAt collectionAccount agentProfile").session(session);
       if (!agent) {
         const error = new Error("Support agent not found.");
         error.statusCode = 404;
@@ -537,6 +985,7 @@ router.patch("/agents/:id/profile", async (req, res) => {
         agent.agentProfile.reactivationReason = cleanReason;
         agent.agentProfile.suspendedAt = undefined;
         agent.agentProfile.suspensionReason = undefined;
+        agent.deletedAt = undefined;
       } else if (isSuspension) {
         agent.agentProfile.suspendedAt = new Date();
         agent.agentProfile.suspensionReason = cleanReason;
@@ -610,7 +1059,7 @@ router.patch("/agents/:id/profile", async (req, res) => {
         ], { session });
       }
       return User.findById(agent._id)
-        .select("name phone isActive collectionAccount agentProfile")
+        .select("name phone isActive deletedAt collectionAccount agentProfile")
         .session(session);
     });
     res.json({ message: "Agent capacity profile updated.", agent: updatedAgent });
@@ -657,7 +1106,7 @@ router.patch("/users/:id/support-agent", async (req, res) => {
       });
     }
     const customer = await User.findOneAndUpdate(
-      { _id: req.params.id, role: "user" },
+      { _id: req.params.id, role: "user", deletedAt: { $exists: false } },
       { $set: { supportAgentId } },
       { new: true },
     ).select("name phone supportAgentId");
@@ -802,8 +1251,11 @@ router.patch("/users/:id/status", async (req, res) => {
         .status(400)
         .json({ message: "You cannot disable your own account." });
     }
-    const targetUser = await User.findById(req.params.id).select("role isActive");
+    const targetUser = await User.findById(req.params.id).select("role isActive deletedAt");
     if (!targetUser) return res.status(404).json({ message: "User not found." });
+    if (targetUser.deletedAt) {
+      return res.status(409).json({ message: "Restore the archived user before changing account status." });
+    }
     if (targetUser.role === "support_agent") {
       return res.status(409).json({
         message: "Manage support-agent activation in Agent Management and provide a reason.",
@@ -860,8 +1312,11 @@ router.patch("/users/:id/role", async (req, res) => {
       return res.status(403).json({ message: "You cannot change your own role." });
     }
 
-    const targetUser = await User.findById(req.params.id).select("role isActive");
+    const targetUser = await User.findById(req.params.id).select("role isActive deletedAt");
     if (!targetUser) return res.status(404).json({ message: "User not found." });
+    if (targetUser.deletedAt) {
+      return res.status(409).json({ message: "Restore the archived user before changing its role." });
+    }
     if (
       targetUser.role === "admin" &&
       role !== "admin" &&
@@ -2726,6 +3181,10 @@ router.get("/settings", async (req, res) => {
           minWithdrawal: 200,
           dailyWithdrawalLimit: 0,
           monthlyWithdrawalLimit: 0,
+          withdrawalRequiresVerification: false,
+          unverifiedDailyWithdrawLimitMinor: 0,
+          withdrawalCoolingHours: 24,
+          telegramLinkExpiryMinutes: 10,
           dailyBonus: 50,
           platformFee: 5,
           taskPlanDayTimezone: "Africa/Addis_Ababa",
@@ -2769,6 +3228,10 @@ router.put("/settings", async (req, res) => {
       minWithdrawal,
       dailyWithdrawalLimit = 0,
       monthlyWithdrawalLimit = 0,
+      withdrawalRequiresVerification,
+      unverifiedDailyWithdrawLimitMinor,
+      withdrawalCoolingHours,
+      telegramLinkExpiryMinutes,
       dailyBonus,
       platformFee,
       taskPlanDayTimezone,
@@ -2780,6 +3243,10 @@ router.put("/settings", async (req, res) => {
       agentFeeType,
       agentFeeValueMinor,
       agentFeeRateBasisPoints,
+      supportFirstReplyMinutes,
+      supportResolveHours,
+      supportTicketCategories = [],
+      supportCannedReplies = [],
       agentTrustLimits = {},
       rechargeCommissionTiers = [],
       vipSettings = {},
@@ -2820,7 +3287,7 @@ router.put("/settings", async (req, res) => {
       });
     }
     const savedSettings = await SystemSetting.findOne({ key: "platform" })
-      .select("vipSettings taskPlanDayTimezone agentAssignmentMode reservationDurationMinutes agentSuspensionWarningThreshold agentMaxCustomersPerAgent agentRandomAuditPercentage agentFeeType agentFeeValueMinor agentFeeRateBasisPoints agentTrustLimits");
+      .select("vipSettings taskPlanDayTimezone agentAssignmentMode reservationDurationMinutes agentSuspensionWarningThreshold agentMaxCustomersPerAgent agentRandomAuditPercentage agentFeeType agentFeeValueMinor agentFeeRateBasisPoints supportFirstReplyMinutes supportResolveHours supportTicketCategories supportCannedReplies agentTrustLimits withdrawalRequiresVerification unverifiedDailyWithdrawLimitMinor withdrawalCoolingHours telegramLinkExpiryMinutes");
     if (!agentTrustLimits || typeof agentTrustLimits !== "object" || Array.isArray(agentTrustLimits)) {
       return res.status(400).json({ message: "Agent trust limits must be an object keyed by trust level." });
     }
@@ -2865,6 +3332,45 @@ router.put("/settings", async (req, res) => {
     const normalizedAgentFeeRateBasisPoints = Number(
       agentFeeRateBasisPoints ?? savedSettings?.agentFeeRateBasisPoints ?? 0,
     );
+    const normalizedSupportFirstReplyMinutes = Number(
+      supportFirstReplyMinutes ?? savedSettings?.supportFirstReplyMinutes ?? 60,
+    );
+    const normalizedSupportResolveHours = Number(
+      supportResolveHours ?? savedSettings?.supportResolveHours ?? 24,
+    );
+    const normalizedWithdrawalRequiresVerification =
+      withdrawalRequiresVerification ?? savedSettings?.withdrawalRequiresVerification ?? false;
+    const normalizedUnverifiedDailyWithdrawLimitMinor = Number(
+      unverifiedDailyWithdrawLimitMinor ??
+        savedSettings?.unverifiedDailyWithdrawLimitMinor ??
+        0,
+    );
+    const normalizedWithdrawalCoolingHours = Number(
+      withdrawalCoolingHours ?? savedSettings?.withdrawalCoolingHours ?? 24,
+    );
+    const normalizedTelegramLinkExpiryMinutes = Number(
+      telegramLinkExpiryMinutes ?? savedSettings?.telegramLinkExpiryMinutes ?? 10,
+    );
+    if (!Array.isArray(supportTicketCategories) ||
+      supportTicketCategories.length > 50 ||
+      supportTicketCategories.some((item) =>
+        typeof item?.name !== "string" ||
+        !item.name.trim() ||
+        item.name.trim().length > 80 ||
+        item.isActive !== undefined && typeof item.isActive !== "boolean")) {
+      return res.status(400).json({ message: "Support categories must contain valid names and active flags." });
+    }
+    if (!Array.isArray(supportCannedReplies) ||
+      supportCannedReplies.length > 100 ||
+      supportCannedReplies.some((item) =>
+        typeof item?.title !== "string" ||
+        !item.title.trim() ||
+        item.title.trim().length > 120 ||
+        typeof item?.message !== "string" ||
+        !item.message.trim() ||
+        item.message.trim().length > 4000)) {
+      return res.status(400).json({ message: "Canned replies must contain valid titles and messages." });
+    }
     if (!["user_picks", "auto_assign"].includes(normalizedAssignmentMode) ||
       !Number.isSafeInteger(normalizedReservationDuration) ||
       normalizedReservationDuration < 1 ||
@@ -2884,6 +3390,21 @@ router.put("/settings", async (req, res) => {
       !Number.isSafeInteger(normalizedAgentFeeRateBasisPoints) ||
       normalizedAgentFeeRateBasisPoints < 0 ||
       normalizedAgentFeeRateBasisPoints > 10000 ||
+      !Number.isSafeInteger(normalizedSupportFirstReplyMinutes) ||
+      normalizedSupportFirstReplyMinutes < 1 ||
+      normalizedSupportFirstReplyMinutes > 10080 ||
+      !Number.isSafeInteger(normalizedSupportResolveHours) ||
+      normalizedSupportResolveHours < 1 ||
+      normalizedSupportResolveHours > 8760 ||
+      typeof normalizedWithdrawalRequiresVerification !== "boolean" ||
+      !Number.isSafeInteger(normalizedUnverifiedDailyWithdrawLimitMinor) ||
+      normalizedUnverifiedDailyWithdrawLimitMinor < 0 ||
+      normalizedWithdrawalCoolingHours < 0 ||
+      !Number.isSafeInteger(normalizedWithdrawalCoolingHours) ||
+      normalizedWithdrawalCoolingHours > 8760 ||
+      !Number.isSafeInteger(normalizedTelegramLinkExpiryMinutes) ||
+      normalizedTelegramLinkExpiryMinutes < 1 ||
+      normalizedTelegramLinkExpiryMinutes > 60 ||
       normalizedAssignmentMode === "auto_assign" && maxCustomersPerAgent === undefined) {
       return res.status(400).json({ message: "Choose a valid agent assignment mode and reservation duration from 1 to 1440 minutes." });
     }
@@ -2956,6 +3477,10 @@ router.put("/settings", async (req, res) => {
       minWithdrawal: settingsValues[0],
       dailyWithdrawalLimit: withdrawalLimits[0],
       monthlyWithdrawalLimit: withdrawalLimits[1],
+      withdrawalRequiresVerification: normalizedWithdrawalRequiresVerification,
+      unverifiedDailyWithdrawLimitMinor: normalizedUnverifiedDailyWithdrawLimitMinor,
+      withdrawalCoolingHours: normalizedWithdrawalCoolingHours,
+      telegramLinkExpiryMinutes: normalizedTelegramLinkExpiryMinutes,
       dailyBonus: settingsValues[1],
       platformFee: settingsValues[2],
       taskPlanDayTimezone: normalizedTaskPlanDayTimezone.trim(),
@@ -2965,6 +3490,16 @@ router.put("/settings", async (req, res) => {
       agentFeeType: normalizedAgentFeeType,
       agentFeeValueMinor: normalizedAgentFeeValueMinor,
       agentFeeRateBasisPoints: normalizedAgentFeeRateBasisPoints,
+      supportFirstReplyMinutes: normalizedSupportFirstReplyMinutes,
+      supportResolveHours: normalizedSupportResolveHours,
+      supportTicketCategories: supportTicketCategories.map((item) => ({
+        name: item.name.trim(),
+        isActive: item.isActive !== false,
+      })),
+      supportCannedReplies: supportCannedReplies.map((item) => ({
+        title: item.title.trim(),
+        message: item.message.trim(),
+      })),
       agentTrustLimits: normalizedAgentTrustLimits,
       rechargeCommissionTiers: rechargeCommissionTiers.map((tier) => ({
         amount: Number(tier.amount),
@@ -3013,6 +3548,10 @@ router.put("/settings", async (req, res) => {
         minWithdrawal: settingsValues[0],
         dailyWithdrawalLimit: withdrawalLimits[0],
         monthlyWithdrawalLimit: withdrawalLimits[1],
+        withdrawalRequiresVerification: normalizedWithdrawalRequiresVerification,
+        unverifiedDailyWithdrawLimitMinor: normalizedUnverifiedDailyWithdrawLimitMinor,
+        withdrawalCoolingHours: normalizedWithdrawalCoolingHours,
+        telegramLinkExpiryMinutes: normalizedTelegramLinkExpiryMinutes,
         dailyBonus: settingsValues[1],
         platformFee: settingsValues[2],
         taskPlanDayTimezone: normalizedTaskPlanDayTimezone.trim(),
@@ -3022,6 +3561,16 @@ router.put("/settings", async (req, res) => {
         agentFeeType: normalizedAgentFeeType,
         agentFeeValueMinor: normalizedAgentFeeValueMinor,
         agentFeeRateBasisPoints: normalizedAgentFeeRateBasisPoints,
+        supportFirstReplyMinutes: normalizedSupportFirstReplyMinutes,
+        supportResolveHours: normalizedSupportResolveHours,
+        supportTicketCategories: supportTicketCategories.map((item) => ({
+          name: item.name.trim(),
+          isActive: item.isActive !== false,
+        })),
+        supportCannedReplies: supportCannedReplies.map((item) => ({
+          title: item.title.trim(),
+          message: item.message.trim(),
+        })),
         agentSuspensionWarningThreshold: suspensionWarningThreshold,
         agentMaxCustomersPerAgent: maxCustomersPerAgent,
         agentTrustLimits: normalizedAgentTrustLimits,
@@ -3370,7 +3919,7 @@ router.patch("/product-reviews/:id/status", async (req, res) => {
 router.get("/support/tickets", async (req, res) => {
   try {
     const tickets = await SupportTicket.find()
-      .populate("userId", "name phone")
+      .populate("userId", "name phone telegramUsername")
       .populate("assignedAgentId", "name phone")
       .populate("orderId", "orderId items.name")
       .sort({ createdAt: -1 });
@@ -3395,7 +3944,14 @@ router.patch("/support/tickets/:id", async (req, res) => {
     }
     const ticket = await SupportTicket.findByIdAndUpdate(
       req.params.id,
-      { $set: { status: statusMap[status] } },
+      {
+        $set: {
+          status: statusMap[status],
+          ...(statusMap[status] === "Resolved"
+            ? { resolvedAt: new Date(), overdueFlag: false }
+            : {}),
+        },
+      },
       { new: true },
     )
       .populate("userId", "name phone")
@@ -3430,6 +3986,7 @@ router.post("/support/tickets/:id/reply", async (req, res) => {
     }
     ticket.adminReply = reply.trim();
     ticket.repliedBy = req.user.userId;
+    ticket.firstReplyAt = ticket.firstReplyAt || new Date();
     ticket.messages.push({
       senderId: req.user.userId,
       senderRole: "admin",

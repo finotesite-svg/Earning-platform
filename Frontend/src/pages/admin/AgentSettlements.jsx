@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import Navbar from "../../components/Navbar";
 import API from "../../services/api";
 
-export default function AgentSettlements() {
+export default function AgentSettlements({ embedded = false } = {}) {
   const [settlements, setSettlements] = useState([]);
   const [statementImports, setStatementImports] = useState([]);
   const [statementRows, setStatementRows] = useState([]);
@@ -115,8 +115,8 @@ export default function AgentSettlements() {
 
   return (
     <>
-      <Navbar />
-      <main className="min-h-screen space-y-6 bg-[#0B132B] p-5 text-slate-100 md:p-8">
+      {!embedded && <Navbar />}
+      <main className={embedded ? "space-y-6" : "min-h-screen space-y-6 bg-[#0B132B] p-5 text-slate-100 md:p-8"}>
         <header>
           <p className="text-xs font-bold uppercase tracking-widest text-emerald-400">Admin / Finance control</p>
           <h1 className="mt-2 text-3xl font-extrabold text-white">Agent settlements</h1>
@@ -156,7 +156,7 @@ export default function AgentSettlements() {
             <div className="overflow-x-auto">
               <table className="w-full min-w-[560px] text-left text-sm">
                 <thead className="text-xs uppercase text-slate-400">
-                  <tr><th className="py-2 pr-4">Imported file</th><th className="py-2 pr-4">Rows</th><th className="py-2 pr-4">Matched / unmatched</th><th className="py-2 pr-4">Imported by</th><th className="py-2">Action</th></tr>
+                  <tr><th className="py-2 pr-4">File name</th><th className="py-2 pr-4">Rows imported</th><th className="py-2 pr-4">Matched / unmatched rows</th><th className="py-2 pr-4">Imported by / date</th><th className="py-2">Actions</th></tr>
                 </thead>
                 <tbody className="divide-y divide-slate-700/50">
                   {statementImports.map((statementImport) => (
@@ -184,7 +184,7 @@ export default function AgentSettlements() {
             <div className="overflow-x-auto rounded-xl border border-slate-700/50">
               <table className="w-full min-w-[560px] text-left text-sm">
                 <thead className="text-xs uppercase text-slate-400">
-                  <tr><th className="p-3">Row / reference</th><th className="p-3">Amount</th><th className="p-3">Date</th><th className="p-3">Match</th></tr>
+                  <tr><th className="p-3">CSV row / bank reference</th><th className="p-3">Transfer amount</th><th className="p-3">Transfer date</th><th className="p-3">Match result</th></tr>
                 </thead>
                 <tbody className="divide-y divide-slate-700/50">
                   {statementRows.map((row) => (
@@ -249,7 +249,7 @@ export default function AgentSettlements() {
                 <div className="overflow-x-auto">
                   <table className="w-full min-w-[560px] text-left text-sm">
                     <thead className="text-xs uppercase text-slate-400">
-                      <tr><th className="py-2 pr-4">Deposit order</th><th className="py-2 pr-4">Customer</th><th className="py-2 pr-4">Agent receipt ref</th><th className="py-2 text-right">Amount</th></tr>
+                      <tr><th className="py-2 pr-4">Recharge order</th><th className="py-2 pr-4">Customer</th><th className="py-2 pr-4">Agent transfer reference</th><th className="py-2 text-right">Recharge amount</th></tr>
                     </thead>
                     <tbody className="divide-y divide-slate-700/50">
                       {(settlement.depositRequestIds || []).map((deposit) => (

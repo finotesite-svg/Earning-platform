@@ -67,7 +67,6 @@ export default function MyTasks() {
                       <div>
                         <p className="text-xs font-bold uppercase text-emerald-800">{task.category || "general"}</p>
                         <h2 className="mt-1 text-lg font-bold text-slate-900">{task.title || "Task"}</h2>
-                        <p className="mt-1 text-xs text-slate-500">{task.difficulty || "Medium"} difficulty</p>
                         <p className="mt-1 text-xs text-slate-500">Started {new Date(submission.startedAt || submission.createdAt).toLocaleString()}</p>
                       </div>
                       <span className="rounded-full bg-emerald-50 px-3 py-1 text-xs font-bold text-emerald-900">{submission.status}</span>

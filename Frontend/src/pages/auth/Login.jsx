@@ -143,10 +143,6 @@ export default function Login() {
           <Link to="/reset-password" className="text-[#00A86B] font-medium hover:underline">
             Forgot your password?
           </Link>
-          <span className="mx-2 text-slate-600">·</span>
-          {/* <Link to="/verify" className="text-[#00A86B] font-medium hover:underline">
-            Verify phone
-          </Link> */}
         </p>
 
         <p className="text-center text-slate-400 text-sm mt-6 font-normal">

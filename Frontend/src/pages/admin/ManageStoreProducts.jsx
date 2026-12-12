@@ -21,7 +21,7 @@ const money = (amount) => `ETB ${Number(amount || 0).toLocaleString(undefined, {
   maximumFractionDigits: 2,
 })}`;
 
-export default function ManageStoreProducts() {
+export default function ManageStoreProducts({ embedded = false } = {}) {
   const [products, setProducts] = useState([]);
   const [reviews, setReviews] = useState([]);
   const [form, setForm] = useState(emptyForm);
@@ -173,13 +173,15 @@ export default function ManageStoreProducts() {
 
   return (
     <>
-      <Navbar />
-      <main className="min-h-screen space-y-6 bg-[#f2f8f4] px-4 py-8 text-slate-900 md:ml-64 md:px-8">
-        <AdminProductTabs />
+      {!embedded && <Navbar />}
+      <main className={embedded
+        ? "space-y-6 rounded-2xl bg-[#f2f8f4] p-4 text-slate-900 md:p-6"
+        : "min-h-screen space-y-6 bg-[#f2f8f4] px-4 py-8 text-slate-900 md:px-8"}>
+        {!embedded && <AdminProductTabs />}
         <header>
-          <p className="text-xs font-bold uppercase tracking-widest text-emerald-800">Admin / Marketplace</p>
+          <p className="text-xs font-bold uppercase tracking-widest text-emerald-800">Store</p>
           <h1 className="mt-2 flex items-center gap-2 text-3xl font-extrabold"><Package className="h-7 w-7" /> Store Products</h1>
-          <p className="mt-2 max-w-3xl text-sm text-slate-600">Manage physical products separately from investment cycles. New products have unlimited stock; existing stock limits remain in effect. Prices and stock are checked again by the server when a customer creates an order.</p>
+          <p className="mt-2 max-w-3xl text-sm text-slate-600">Manage physical products separately from investment cycles. </p>
         </header>
         {(error || notice) && <p role={error ? "alert" : "status"} className={`rounded-xl p-4 text-sm ${error ? "bg-rose-50 text-rose-800" : "bg-emerald-50 text-emerald-900"}`}>{error || notice}</p>}
         <div className="grid gap-6 xl:grid-cols-[minmax(320px,0.9fr)_1.1fr]">
@@ -204,7 +206,7 @@ export default function ManageStoreProducts() {
             </label>
             <label className="block text-sm font-medium">Product images
               <input type="file" accept="image/png,image/jpeg,image/webp" multiple onChange={addImages} className="mt-2 block w-full rounded-lg border border-slate-200 px-3 py-2 text-sm file:mr-3 file:rounded-md file:border-0 file:bg-emerald-800 file:px-3 file:py-2 file:font-semibold file:text-white" />
-              <span className="mt-1 block text-xs text-slate-500">Upload one to five PNG, JPG, or WebP files (up to 1 MB each). The first image is used as the cover.</span>
+              <span className="mt-1 block text-xs text-slate-500">Upload </span>
               {form.images.length > 0 && (
                 <div className="mt-3 grid grid-cols-3 gap-2 sm:grid-cols-5">
                   {form.images.map((image, index) => (

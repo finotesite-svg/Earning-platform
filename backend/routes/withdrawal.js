@@ -5,11 +5,18 @@ const User = require("../models/User");
 const SystemSetting = require("../models/SystemSetting");
 const LedgerEntry = require("../models/LedgerEntry");
 const PaymentEvent = require("../models/PaymentEvent");
+const Notification = require("../models/Notification");
 const authMiddleware = require("../middleware/authMiddleware");
 const { withdrawalLimiter } = require("../middleware/rateLimitMiddleware");
 const withMongoTransaction = require("../utils/withMongoTransaction");
 const validateBody = require("../middleware/validateBody");
 const { financialSchemas } = require("../validation/requestSchemas");
+const {
+  getEffectiveDailyWithdrawalLimit,
+  isWithdrawalCooling,
+  sendTelegramMessage,
+  shouldBlockUnverifiedWithdrawal,
+} = require("../services/telegramBot");
 
 function getAddisDateStarts(now) {
   const parts = new Intl.DateTimeFormat("en-CA", {
@@ -54,20 +61,36 @@ router.post(
       return res.status(400).json({ message: "A valid Idempotency-Key header is required." });
     }
 
-    const { withdrawal, balance, replayed } = await withMongoTransaction(async (session) => {
+    const { withdrawal, balance, replayed, telegramId } = await withMongoTransaction(async (session) => {
       const previous = await WithdrawalRequest.findOne({ userId, idempotencyKey }).session(session);
       if (previous) {
-        const currentUser = await User.findById(userId).select("balance").session(session);
-        return { withdrawal: previous, balance: currentUser?.balance ?? 0, replayed: true };
+        const currentUser = await User.findById(userId).select("balance +telegramId").session(session);
+        return {
+          withdrawal: previous,
+          balance: currentUser?.balance ?? 0,
+          replayed: true,
+          telegramId: currentUser?.telegramId,
+        };
       }
-      const currentUser = await User.findById(userId).select("isVerified").session(session);
+      const currentUser = await User.findById(userId)
+        .select("telegramVerifiedAt withdrawalCoolingUntil +telegramId")
+        .session(session);
       if (!currentUser) {
         const error = new Error("User not found.");
         error.statusCode = 404;
         throw error;
       }
-      if (!currentUser.isVerified) {
-        const error = new Error("Verify your phone number before requesting a withdrawal.");
+      const telegramVerified = Boolean(currentUser.telegramVerifiedAt);
+      const settings = await SystemSetting.findOne({ key: "platform" }).session(session);
+      if (shouldBlockUnverifiedWithdrawal(settings, currentUser)) {
+        const error = new Error("Verify your account with Telegram before requesting a withdrawal. Open the Telegram verification screen in your account.");
+        error.statusCode = 403;
+        throw error;
+      }
+      if (isWithdrawalCooling(currentUser.withdrawalCoolingUntil)) {
+        const error = new Error(
+          `Withdrawals are temporarily on hold until ${currentUser.withdrawalCoolingUntil.toISOString()}.`,
+        );
         error.statusCode = 403;
         throw error;
       }
@@ -93,7 +116,6 @@ router.post(
         throw error;
       }
 
-      const settings = await SystemSetting.findOne({ key: "platform" }).session(session);
       if (numericAmount < (settings?.minWithdrawal ?? 0)) {
         const error = new Error(`Minimum withdrawal is ${settings.minWithdrawal} ETB.`);
         error.statusCode = 400;
@@ -109,12 +131,17 @@ router.post(
         .filter((request) => request.createdAt >= dateStarts.day)
         .reduce((sum, request) => sum + request.amount, 0);
       const monthlyTotal = recentRequests.reduce((sum, request) => sum + request.amount, 0);
+      const dailyLimit = getEffectiveDailyWithdrawalLimit(
+        settings?.dailyWithdrawalLimit ?? 0,
+        settings?.unverifiedDailyWithdrawLimitMinor ?? 0,
+        telegramVerified,
+      );
       if (
-        settings?.dailyWithdrawalLimit > 0 &&
-        dailyTotal + numericAmount > settings.dailyWithdrawalLimit
+        dailyLimit > 0 &&
+        dailyTotal + numericAmount > dailyLimit
       ) {
         const error = new Error(
-          `Daily withdrawal limit is ${settings.dailyWithdrawalLimit} ETB.`,
+          `Daily withdrawal limit is ${dailyLimit} ETB.`,
         );
         error.statusCode = 400;
         throw error;
@@ -186,9 +213,29 @@ router.post(
         amount: numericAmount,
         metadata: { paymentMethod, accountNumber: accountNumber.trim() },
       }], { session });
-      return { withdrawal, balance: user.balance, replayed: false };
+      await Notification.create([{
+        userId,
+        title: "Withdrawal requested",
+        message: `Your withdrawal request for ${numericAmount.toFixed(2)} ETB was submitted.`,
+      }], { session });
+      return {
+        withdrawal,
+        balance: user.balance,
+        replayed: false,
+        telegramId: currentUser.telegramId,
+      };
     });
 
+    if (!replayed && telegramId) {
+      try {
+        await sendTelegramMessage(
+          telegramId,
+          `Your withdrawal request for ${numericAmount.toFixed(2)} ETB was submitted.`,
+        );
+      } catch (notificationError) {
+        console.error("Withdrawal Telegram notification failed:", notificationError.name || "Error");
+      }
+    }
     res.status(replayed ? 200 : 201).json({
       message: replayed ? "Existing withdrawal request returned." : "Withdrawal request submitted successfully.",
       withdrawal,

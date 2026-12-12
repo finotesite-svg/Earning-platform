@@ -2,7 +2,7 @@ const mongoose = require("mongoose");
 
 const paymentReservationSchema = new mongoose.Schema(
   {
-    userId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true, index: true },
+    userId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
     agentId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true, index: true },
     amountMinor: { type: Number, required: true, min: 1 },
     status: {
@@ -24,10 +24,6 @@ const paymentReservationSchema = new mongoose.Schema(
   { timestamps: true },
 );
 
-paymentReservationSchema.index(
-  { userId: 1 },
-  { unique: true, partialFilterExpression: { status: "Reserved" } },
-);
 paymentReservationSchema.index({ status: 1, expiresAt: 1 });
 paymentReservationSchema.index({ agentId: 1, status: 1, createdAt: -1 });
 

@@ -38,8 +38,8 @@ export default function Register() {
       setError("Enter a valid 9-digit Ethiopian phone number.");
       return;
     }
-    if (password.length < 12 || !/[a-z]/i.test(password) || !/\d/.test(password)) {
-      setError("Use at least 12 characters, including at least one letter and one number.");
+    if (password.length < 6 || !/[a-z]/i.test(password) || !/\d/.test(password)) {
+      setError("Use at least 6 characters, including at least one letter and one number.");
       return;
     }
     if (password !== confirmPassword) {
@@ -132,6 +132,7 @@ export default function Register() {
               <input
                 type={showPassword ? "text" : "password"}
                 required
+                minLength={6}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="••••••••"
@@ -207,14 +208,6 @@ export default function Register() {
             className="text-[#00A86B] font-medium hover:underline"
           >
             Sign in
-          </Link>
-        </p>
-        <p className="text-center text-sm mt-3">
-          <Link
-            to={phone ? `/verify?phone=%2B251${phone}` : "/verify"}
-            className="text-[#00A86B] font-medium hover:underline"
-          >
-            Verify your phone number
           </Link>
         </p>
       </div>

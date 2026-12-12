@@ -8,17 +8,23 @@ const AuthSession = require('../models/AuthSession');
 const User = require('../models/User');
 const Referral = require('../models/Referral');
 const Notification = require('../models/Notification');
-const { verificationLimiter, refreshLimiter } = require('../middleware/rateLimitMiddleware');
+const AuditLog = require('../models/AuditLog');
+const SystemSetting = require('../models/SystemSetting');
+const { refreshLimiter } = require('../middleware/rateLimitMiddleware');
 const { jwtSecret, fingerprintSecret } = require('../config/auth');
 const { refreshCookie, setAuthCookies, setCsrfCookie, clearAuthCookies, getRequestCookie } = require('../utils/authCookies');
 const { createCsrfToken } = require('../middleware/csrfMiddleware');
 const { isStrongPassword, passwordPolicyMessage } = require('../utils/passwordPolicy');
 const validateBody = require('../middleware/validateBody');
 const { authSchemas } = require('../validation/requestSchemas');
-
-const exposeDevelopmentCredentials =
-  process.env.NODE_ENV === 'development' &&
-  process.env.AUTH_EXPOSE_CODES === 'true';
+const withMongoTransaction = require('../utils/withMongoTransaction');
+const {
+  getCoolingUntil,
+  hashCredential,
+  isRecoveryCodeValid,
+  isTelegramConfigured,
+  sendTelegramMessage,
+} = require('../services/telegramBot');
 
 const refreshLifetimeMs = 30 * 24 * 60 * 60 * 1000;
 const accountLockDurationMs = 15 * 60 * 1000;
@@ -229,7 +235,7 @@ router.post('/register', validateBody(authSchemas.register), async (req, res) =>
       });
     }
     const registrationMessage =
-      'If registration can be completed, sign in to continue. Phone verification is required before withdrawals.';
+      'If registration can be completed, sign in to continue.';
 
     let referrer = null;
     if (referralCode?.trim()) {
@@ -310,7 +316,7 @@ router.post('/register', validateBody(authSchemas.register), async (req, res) =>
     console.error('Registration error:', error);
     if (error.code === 11000) {
       return res.status(202).json({
-        message: 'If registration can be completed, sign in to continue. Phone verification is required before withdrawals.',
+        message: 'If registration can be completed, sign in to continue.',
       });
     }
     res.status(error.statusCode || (isTransactionUnavailable(error) ? 503 : 500)).json({
@@ -363,92 +369,20 @@ router.post('/login', validateBody(authSchemas.login), async (req, res) => {
   }
 });
 
-// Send verification code - Finding #4: Hash verification code
-router.post('/send-verification', verificationLimiter, validateBody(authSchemas.sendVerification), async (req, res) => {
-  try {
-    const { phone } = req.body;
-    if (!exposeDevelopmentCredentials) {
-      return res.status(503).json({ message: 'Phone verification delivery is not configured.' });
-    }
-    const user = await User.findOne({ phone }).select(
-      '+verificationCode +verificationExpiry +verificationAttempts +verificationLockedUntil +verificationCodeSentAt +verificationSendWindowStartedAt +verificationSendCount',
-    );
-    const message = 'If the account exists, a verification code can be used to verify it.';
-    if (!user) return res.status(202).json({ message });
-    const now = new Date();
-    if (isAccountLocked(user, 'verificationLockedUntil', now)) {
-      return res.status(202).json({ message });
-    }
-    await clearExpiredAccountLock(user, 'verificationAttempts', 'verificationLockedUntil');
-    if (!allowCredentialSend(
-      user,
-      'verificationCodeSentAt',
-      'verificationSendWindowStartedAt',
-      'verificationSendCount',
-      now,
-    )) {
-      return res.status(202).json({ message });
-    }
-    const code = String(crypto.randomInt(100000, 1000000));
-    user.verificationCode = crypto.createHash('sha256').update(code).digest('hex');
-    user.verificationExpiry = new Date(now.getTime() + 10 * 60 * 1000);
-    user.verificationAttempts = 0;
-    await user.save();
-    res.status(202).json({
-      message,
-      ...(exposeDevelopmentCredentials ? { developmentCode: code } : {}),
-    });
-  } catch (error) {
-    console.error('Verification code error:', error);
-    res.status(500).json({ message: 'Unable to send a verification code.' });
-  }
-});
-
-// Verify phone - Finding #4: Compare hashed verification code
-router.post('/verify-phone', validateBody(authSchemas.verifyPhone), async (req, res) => {
-  try {
-    const { phone, code } = req.body;
-    if (!exposeDevelopmentCredentials) {
-      return res.status(503).json({ message: 'Phone verification delivery is not configured.' });
-    }
-    const user = await User.findOne({ phone }).select(
-      '+verificationCode +verificationExpiry +verificationAttempts +verificationLockedUntil',
-    );
-    const invalidCode = () =>
-      res.status(400).json({ message: 'Invalid or expired verification code.' });
-    if (!user) return invalidCode();
-    if (isAccountLocked(user, 'verificationLockedUntil')) return invalidCode();
-    await clearExpiredAccountLock(user, 'verificationAttempts', 'verificationLockedUntil');
-    const hashedCode = crypto.createHash('sha256').update(code).digest('hex');
-    if (!user.verificationCode || user.verificationCode !== hashedCode || !user.verificationExpiry || user.verificationExpiry < new Date()) {
-      await recordFailedAttempt(user._id, 'verificationAttempts', 'verificationLockedUntil', 5);
-      return invalidCode();
-    }
-    user.isVerified = true;
-    user.verificationCode = null;
-    user.verificationExpiry = null;
-    user.verificationAttempts = 0;
-    user.verificationLockedUntil = null;
-    await user.save();
-    res.json({ message: 'Phone number verified successfully.' });
-  } catch (error) {
-    console.error('Phone verification error:', error);
-    res.status(500).json({ message: 'Unable to verify the phone number.' });
-  }
-});
-
-// Forgot password
 router.post('/forgot-password', validateBody(authSchemas.forgotPassword), async (req, res) => {
   try {
     const { phone } = req.body;
-    if (!exposeDevelopmentCredentials) {
-      return res.status(503).json({ message: 'Password reset delivery is not configured.' });
+    if (!isTelegramConfigured()) {
+      return res.status(503).json({ message: 'Telegram password recovery is not configured.' });
     }
     const user = await User.findOne({ phone }).select(
-      '+resetPasswordToken +resetPasswordExpiry +resetPasswordAttempts +resetPasswordLockedUntil +resetPasswordRequestedAt +resetPasswordRequestWindowStartedAt +resetPasswordRequestCount',
+      '+telegramId +resetPasswordToken +resetPasswordExpiry +resetPasswordAttempts +resetPasswordLockedUntil +resetPasswordRequestedAt +resetPasswordRequestWindowStartedAt +resetPasswordRequestCount +resetPasswordAdminRecovery',
     );
-    const message = 'If the account exists, a valid reset token is required to continue.';
+    const message = 'If the account is eligible, reset instructions will be sent to its verified Telegram account.';
     if (!user) return res.status(202).json({ message });
+    if (!user.telegramVerifiedAt || !user.telegramId) {
+      return res.status(202).json({ message });
+    }
     const now = new Date();
     if (isAccountLocked(user, 'resetPasswordLockedUntil', now)) {
       return res.status(202).json({ message });
@@ -463,56 +397,139 @@ router.post('/forgot-password', validateBody(authSchemas.forgotPassword), async 
     )) {
       return res.status(202).json({ message });
     }
-    const resetToken = crypto.randomBytes(32).toString('hex');
-    user.resetPasswordToken = crypto.createHash('sha256').update(resetToken).digest('hex');
-    user.resetPasswordExpiry = new Date(now.getTime() + 60 * 60 * 1000);
+    const resetCode = String(crypto.randomInt(100000, 1000000));
+    user.resetPasswordToken = hashCredential(resetCode);
+    user.resetPasswordExpiry = new Date(now.getTime() + 10 * 60 * 1000);
     user.resetPasswordAttempts = 0;
+    user.resetPasswordAdminRecovery = false;
     await user.save();
-    res.status(202).json({
-      message,
-      ...(exposeDevelopmentCredentials ? { developmentToken: resetToken } : {}),
-    });
+    try {
+      await sendTelegramMessage(
+        user.telegramId,
+        `Your password reset code is ${resetCode}. It expires in 10 minutes. If you did not request this, ignore this message.`,
+      );
+    } catch (deliveryError) {
+      console.error('Telegram password reset delivery failed:', deliveryError.name || 'Error');
+    }
+    res.status(202).json({ message });
   } catch (error) {
-    console.error('Password reset request error:', error);
+    console.error('Password reset request error:', error.name || 'Error');
     res.status(500).json({ message: 'Unable to request a password reset.' });
   }
 });
 
-// Reset password
 router.post('/reset-password', validateBody(authSchemas.resetPassword), async (req, res) => {
   try {
     const { phone, token, newPassword } = req.body;
     if (!isStrongPassword(newPassword)) {
       return res.status(400).json({ message: `Phone, token, and a valid new password are required. ${passwordPolicyMessage}` });
     }
-    if (!exposeDevelopmentCredentials) {
-      return res.status(503).json({ message: 'Password reset delivery is not configured.' });
-    }
-    const hashedToken = crypto.createHash('sha256').update(token).digest('hex');
+    const hashedToken = hashCredential(token);
     const user = await User.findOne({ phone }).select(
-      '+resetPasswordToken +resetPasswordExpiry +resetPasswordAttempts +resetPasswordLockedUntil',
+      '+telegramId +resetPasswordToken +resetPasswordExpiry +resetPasswordAttempts +resetPasswordLockedUntil +resetPasswordAdminRecovery',
     );
-    if (!user) return res.status(400).json({ message: 'Invalid or expired reset token.' });
+    const invalidToken = () =>
+      res.status(400).json({ message: 'Invalid or expired reset code.' });
+    if (!user) return invalidToken();
     if (isAccountLocked(user, 'resetPasswordLockedUntil')) {
-      return res.status(400).json({ message: 'Invalid or expired reset token.' });
+      return invalidToken();
     }
     await clearExpiredAccountLock(user, 'resetPasswordAttempts', 'resetPasswordLockedUntil');
-    if (!user.resetPasswordToken || user.resetPasswordToken !== hashedToken || !user.resetPasswordExpiry || user.resetPasswordExpiry < new Date()) {
+    const isEligible = Boolean(
+      user.resetPasswordAdminRecovery ||
+      user.telegramVerifiedAt && user.telegramId,
+    );
+    if (!isEligible || !isRecoveryCodeValid({
+      attempts: user.resetPasswordAttempts,
+      expiresAt: user.resetPasswordExpiry,
+      lockedUntil: user.resetPasswordLockedUntil,
+      now: new Date(),
+      suppliedCode: token,
+      storedHash: user.resetPasswordToken,
+    })) {
       await recordFailedAttempt(user._id, 'resetPasswordAttempts', 'resetPasswordLockedUntil', 5);
-      return res.status(400).json({ message: 'Invalid or expired reset token.' });
+      return invalidToken();
     }
-    user.password = await bcrypt.hash(newPassword, await bcrypt.genSalt(12));
-    user.resetPasswordToken = null;
-    user.resetPasswordExpiry = null;
-    user.resetPasswordAttempts = 0;
-    user.resetPasswordLockedUntil = null;
-    user.loginFailedAttempts = 0;
-    user.loginLockedUntil = null;
-    await user.save();
+
+    const passwordHash = await bcrypt.hash(newPassword, await bcrypt.genSalt(12));
+    const settings = await SystemSetting.findOne({ key: 'platform' })
+      .select('withdrawalCoolingHours');
+    const now = new Date();
+    const coolingUntil = getCoolingUntil(
+      now,
+      settings?.withdrawalCoolingHours ?? 24,
+      user.withdrawalCoolingUntil,
+    );
+    const adminAssisted = Boolean(user.resetPasswordAdminRecovery);
+    const updatedUser = await withMongoTransaction(async (session) => {
+      const updated = await User.findOneAndUpdate(
+        {
+          _id: user._id,
+          phone,
+          resetPasswordToken: hashedToken,
+          resetPasswordExpiry: { $gt: now },
+          resetPasswordAttempts: { $lt: 5 },
+          $or: [
+            { resetPasswordAdminRecovery: true },
+            { telegramVerifiedAt: { $ne: null }, telegramId: { $exists: true } },
+          ],
+        },
+        {
+          $set: {
+            password: passwordHash,
+            resetPasswordToken: null,
+            resetPasswordExpiry: null,
+            resetPasswordAttempts: 0,
+            resetPasswordLockedUntil: null,
+            resetPasswordAdminRecovery: false,
+            loginFailedAttempts: 0,
+            loginLockedUntil: null,
+            withdrawalCoolingUntil: coolingUntil,
+          },
+        },
+        { new: true, session },
+      ).select('_id');
+      if (!updated) return null;
+
+      await AuthSession.updateMany(
+        { userId: updated._id, revokedAt: null },
+        { $set: { revokedAt: now } },
+        { session },
+      );
+      await Notification.create([{
+        userId: updated._id,
+        title: 'Password reset complete',
+        message: 'Your password was changed and all active sessions were signed out. Withdrawals are temporarily on hold.',
+      }], { session });
+      await AuditLog.create([{
+        actorId: updated._id,
+        action: 'password_reset_completed',
+        targetType: 'User',
+        targetId: updated._id,
+        details: { method: adminAssisted ? 'admin_assisted' : 'telegram', withdrawalCoolingUntil: coolingUntil },
+      }], { session });
+      return updated;
+    });
+    if (!updatedUser) {
+      await recordFailedAttempt(user._id, 'resetPasswordAttempts', 'resetPasswordLockedUntil', 5);
+      return invalidToken();
+    }
+    if (user.telegramId) {
+      try {
+        await sendTelegramMessage(
+          user.telegramId,
+          'Your platform password was changed. If you did not make this change, contact support immediately.',
+        );
+      } catch (deliveryError) {
+        console.error('Telegram password reset notification failed:', deliveryError.name || 'Error');
+      }
+    }
     res.json({ message: 'Password reset successfully.' });
   } catch (error) {
-    console.error('Password reset error:', error);
-    res.status(500).json({ message: 'Unable to reset the password.' });
+    console.error('Password reset error:', error.name || 'Error');
+    res.status(error.statusCode || 500).json({
+      message: error.statusCode ? error.message : 'Unable to reset the password.',
+    });
   }
 });
 

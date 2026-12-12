@@ -1,4 +1,7 @@
 const crypto = require("node:crypto");
+const { createReadStream } = require("node:fs");
+const fs = require("node:fs/promises");
+const path = require("node:path");
 const { Readable } = require("node:stream");
 const {
   DeleteObjectCommand,
@@ -40,8 +43,20 @@ function parseEvidence(dataUri) {
   };
 }
 
-function storageConfig() {
-  const provider = process.env.AGENT_STORAGE_PROVIDER || "s3";
+function storageConfig(providerOverride) {
+  const provider = providerOverride || process.env.AGENT_STORAGE_PROVIDER || "s3";
+  if (provider === "local") {
+    if (process.env.NODE_ENV === "production") {
+      const error = new Error("Local evidence storage is disabled in production.");
+      error.statusCode = 503;
+      throw error;
+    }
+    return {
+      provider,
+      directory: path.resolve(__dirname, "..", "private-evidence"),
+    };
+  }
+
   const bucket = process.env.AGENT_STORAGE_BUCKET;
   const region = process.env.AGENT_STORAGE_REGION || "us-east-1";
   const accessKeyId = process.env.AGENT_STORAGE_ACCESS_KEY_ID;
@@ -52,12 +67,38 @@ function storageConfig() {
     throw error;
   }
   return {
+    provider,
     bucket,
     region,
     endpoint: process.env.AGENT_STORAGE_ENDPOINT || undefined,
     accessKeyId,
     secretAccessKey,
   };
+}
+
+function localEvidencePath(config, key) {
+  if (typeof key !== "string" || !key.startsWith("local/")) {
+    const error = new Error("Evidence is unavailable.");
+    error.statusCode = 404;
+    throw error;
+  }
+  const segments = key.slice("local/".length).split("/");
+  if (
+    !segments.length ||
+    segments.some((segment) => !/^[a-z0-9][a-z0-9._-]*$/i.test(segment))
+  ) {
+    const error = new Error("Evidence is unavailable.");
+    error.statusCode = 404;
+    throw error;
+  }
+  const root = path.resolve(config.directory);
+  const filePath = path.resolve(root, ...segments);
+  if (!filePath.startsWith(`${root}${path.sep}`)) {
+    const error = new Error("Evidence is unavailable.");
+    error.statusCode = 404;
+    throw error;
+  }
+  return filePath;
 }
 
 function getClient(config) {
@@ -86,9 +127,22 @@ function buildObjectUrl(config, key) {
 async function storeEvidence(dataUri, category) {
   const parsed = parseEvidence(dataUri);
   const config = storageConfig();
-  const key =
+  const objectKey =
     `agent-management/${category}/${crypto.randomBytes(16).toString("hex")}.` +
     extensions[parsed.contentType];
+  if (config.provider === "local") {
+    const key = `local/${objectKey}`;
+    const filePath = localEvidencePath(config, key);
+    await fs.mkdir(path.dirname(filePath), { recursive: true, mode: 0o700 });
+    await fs.writeFile(filePath, parsed.body, { flag: "wx", mode: 0o600 });
+    return {
+      key,
+      url: "",
+      contentType: parsed.contentType,
+      hash: parsed.hash,
+    };
+  }
+  const key = objectKey;
   await getClient(config).send(new PutObjectCommand({
     Bucket: config.bucket,
     Key: key,
@@ -107,7 +161,31 @@ async function storeEvidence(dataUri, category) {
 
 async function readEvidence({ key, legacyDataUri, contentType }) {
   if (key) {
-    const config = storageConfig();
+    const config = storageConfig(key.startsWith("local/") ? "local" : "s3");
+    if (config.provider === "local") {
+      const filePath = localEvidencePath(config, key);
+      let stat;
+      try {
+        stat = await fs.stat(filePath);
+      } catch (error) {
+        if (error.code === "ENOENT") {
+          const missing = new Error("Evidence is unavailable.");
+          missing.statusCode = 404;
+          throw missing;
+        }
+        throw error;
+      }
+      if (!stat.isFile()) {
+        const missing = new Error("Evidence is unavailable.");
+        missing.statusCode = 404;
+        throw missing;
+      }
+      return {
+        body: createReadStream(filePath),
+        contentType: contentType || "application/octet-stream",
+        contentLength: stat.size,
+      };
+    }
     let result;
     try {
       result = await getClient(config).send(new GetObjectCommand({
@@ -164,7 +242,16 @@ function streamEvidence(res, evidence) {
 
 async function deleteEvidence(key) {
   if (!key) return;
-  const config = storageConfig();
+  const config = storageConfig(key.startsWith("local/") ? "local" : "s3");
+  if (config.provider === "local") {
+    const filePath = localEvidencePath(config, key);
+    try {
+      await fs.unlink(filePath);
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+    }
+    return;
+  }
   await getClient(config).send(new DeleteObjectCommand({
     Bucket: config.bucket,
     Key: key,

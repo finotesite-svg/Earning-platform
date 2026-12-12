@@ -9,6 +9,7 @@ const PaymentEvent = require("../models/PaymentEvent");
 const SupportTicket = require("../models/SupportTicket");
 const User = require("../models/User");
 const WithdrawalRequest = require("../models/WithdrawalRequest");
+const LedgerEntry = require("../models/LedgerEntry");
 const authMiddleware = require("../middleware/authMiddleware");
 const authorizeRoles = require("../middleware/roleMiddleware");
 const withMongoTransaction = require("../utils/withMongoTransaction");
@@ -60,6 +61,7 @@ router.patch("/support/tickets/:id/reply", authorizeRoles("support_agent"), asyn
     if (!ticket) return res.status(404).json({ message: "Assigned support ticket not found." });
     ticket.adminReply = reply;
     ticket.repliedBy = req.user.userId;
+    ticket.firstReplyAt = ticket.firstReplyAt || new Date();
     ticket.messages.push({
       senderId: req.user.userId,
       senderRole: "support_agent",
@@ -102,7 +104,14 @@ router.patch("/support/tickets/:id/status", authorizeRoles("support_agent"), asy
     }
     const ticket = await SupportTicket.findOneAndUpdate(
       { _id: req.params.id, assignedAgentId: req.user.userId },
-      { $set: { status } },
+      {
+        $set: {
+          status,
+          ...(status === "Resolved"
+            ? { resolvedAt: new Date(), overdueFlag: false }
+            : {}),
+        },
+      },
       { new: true, runValidators: true },
     ).populate("userId", "name phone telegramUsername");
     if (!ticket) return res.status(404).json({ message: "Assigned support ticket not found." });
@@ -144,10 +153,39 @@ router.get("/capacity", authorizeRoles("support_agent"), async (req, res) => {
       collectionStatus: { $in: ["Collected", "Submitted for Settlement"] },
       dueAt: { $exists: true },
     }).select("dueAt").sort({ dueAt: 1 }).lean();
+    const startOfToday = new Date();
+    startOfToday.setHours(0, 0, 0, 0);
+    const [todayCollections, pendingVerifications, feeTotals] = await Promise.all([
+      DepositRequest.countDocuments({
+        collectionAgentId: req.user.userId,
+        collectionStatus: { $in: ["Collected", "Submitted for Settlement", "Settled"] },
+        collectionReceivedAt: { $gte: startOfToday },
+      }),
+      AgentSettlement.countDocuments({
+        agentId: req.user.userId,
+        status: "Submitted",
+      }),
+      LedgerEntry.aggregate([
+        { $match: { userId: user._id, type: { $in: ["agent_fee", "agent_fee_reversal"] } } },
+        {
+          $group: {
+            _id: null,
+            feesMinor: {
+              $sum: { $multiply: ["$amount", 100] },
+            },
+          },
+        },
+      ]),
+    ]);
     res.json({
       isActive: user.isActive,
       profile: user.agentProfile,
       oldestDueAt: oldestCollection?.dueAt || null,
+      todayCollections,
+      pendingVerifications,
+      feesEarnedMinor: Number.isSafeInteger(feeTotals[0]?.feesMinor)
+        ? feeTotals[0].feesMinor
+        : 0,
     });
   } catch (error) {
     console.error("Agent capacity read error:", error);

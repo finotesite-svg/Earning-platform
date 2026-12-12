@@ -6,6 +6,7 @@
     "start": "node server.js",
     "seed:demo": "node scripts/seed-demo-users.js",
     "agent-evidence:dry-run": "node scripts/dry-run-agent-evidence-migration.js",
+    "agent-reservations:allow-multiple": "node scripts/remove-single-active-payment-reservation-index.js",
     "test": "node --test"
   },
   "dependencies": {

@@ -31,6 +31,10 @@ const defaultRechargeTiers = require("../config/defaultRechargeTiers");
 const defaultSiteContent = require("../config/defaultSiteContent");
 const { isTaskPlanPurchasesEnabled } = require("../config/investmentCyclePolicy");
 const {
+  getCoolingUntil,
+  sendTelegramMessage,
+} = require("../services/telegramBot");
+const {
   deleteEvidence,
   registerReceiptFingerprint,
   storeEvidence,
@@ -63,6 +67,30 @@ const activeRechargeTiers = (settings) => {
   return tiers.filter((tier) => tier.isActive !== false);
 };
 const normalizePaymentReference = (reference) => reference.trim().toUpperCase();
+
+async function recordPayoutAccountChange(user, change) {
+  const message = `A payout account was ${change}. Withdrawals are temporarily on hold.`;
+  await Promise.all([
+    AuditLog.create({
+      actorId: user._id,
+      action: "payout_account_changed",
+      targetType: "User",
+      targetId: user._id,
+      details: { change, withdrawalCoolingUntil: user.withdrawalCoolingUntil },
+    }),
+    Notification.create({
+      userId: user._id,
+      title: "Payout account changed",
+      message,
+    }),
+  ]);
+  if (!user.telegramId) return;
+  try {
+    await sendTelegramMessage(user.telegramId, message);
+  } catch (error) {
+    console.error("Payout account Telegram notification failed:", error.name || "Error");
+  }
+}
 
 function getWealthDateRange(period, now = new Date()) {
   const today = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
@@ -111,11 +139,24 @@ router.patch("/me", async (req, res) => {
       return res.status(409).json({ message: "Phone number is already in use." });
     }
 
+    const currentUser = await User.findById(req.user.userId).select("phone");
+    if (!currentUser) return res.status(404).json({ message: "User not found." });
+    const phoneChanged = currentUser.phone !== phone.trim();
+    const update = {
+      $set: { name: name.trim(), phone: phone.trim() },
+    };
+    if (phoneChanged) {
+      update.$set.isVerified = false;
+      update.$unset = {
+        telegramVerifiedAt: 1,
+        telegramVerificationChallengeExpiresAt: 1,
+      };
+    }
     const user = await User.findByIdAndUpdate(
       req.user.userId,
-      { $set: { name: name.trim(), phone: phone.trim() } },
+      update,
       { new: true, runValidators: true },
-    ).select("name phone balance role referralCode");
+    ).select("name phone balance role referralCode telegramVerifiedAt");
     if (!user) return res.status(404).json({ message: "User not found." });
     res.json({ user });
   } catch (error) {
@@ -193,17 +234,6 @@ router.get("/me/payment-accounts", async (req, res) => {
   }
 });
 
-router.get("/recharge-accounts", async (req, res) => {
-  try {
-    const settings = await SystemSetting.findOne({ key: "platform" }).select(
-      "rechargeAccounts",
-    );
-    res.json(settings?.rechargeAccounts || []);
-  } catch (error) {
-    res.status(500).json({ message: "Unable to load recharge accounts." });
-  }
-});
-
 router.get("/recharge-tiers", async (req, res) => {
   try {
     const settings = await SystemSetting.findOne({ key: "platform" }).select(
@@ -220,7 +250,8 @@ router.get("/agent-payment-options", authorizeRoles("user"), async (req, res) =>
     const amountMinor = Number(req.query.amountMinor);
     const page = Number(req.query.page || 1);
     const limit = Number(req.query.limit || 20);
-    res.json(await listAgentPaymentOptions(amountMinor, page, limit));
+    const paymentMethod = req.query.paymentMethod;
+    res.json(await listAgentPaymentOptions(amountMinor, page, limit, paymentMethod));
   } catch (error) {
     console.error("Agent payment options error:", error);
     res.status(500).json({ message: "Unable to load collection-agent options." });
@@ -233,13 +264,14 @@ router.post(
   validateBody(financialSchemas.agentPaymentReservation),
   async (req, res) => {
     try {
-      const { amountMinor, agentId } = req.body;
+      const { amountMinor, paymentMethod, agentId } = req.body;
       if (agentId && !mongoose.isValidObjectId(agentId)) {
         return res.status(400).json({ message: "Invalid collection agent." });
       }
       const result = await reserveAgentPayment({
         userId: req.user.userId,
         amountMinor,
+        paymentMethod,
         requestedAgentId: agentId,
       });
       res.status(201).json({
@@ -251,7 +283,7 @@ router.post(
       console.error("Agent payment reservation error:", error);
       if (error.code === 11000) {
         return res.status(409).json({
-          message: "You already have an active agent reservation. Cancel it before starting another.",
+          message: "Unable to reserve the selected agent. Refresh and try again.",
         });
       }
       res.status(error.statusCode || 500).json({
@@ -285,14 +317,24 @@ router.delete("/agent-payment-reservations/:id", authorizeRoles("user"), async (
 
 router.get("/withdrawal-policy", async (_req, res) => {
   try {
-    const settings = await SystemSetting.findOne({ key: "platform" }).select(
-      "minWithdrawal dailyWithdrawalLimit monthlyWithdrawalLimit platformFee",
-    );
+    const [settings, user] = await Promise.all([
+      SystemSetting.findOne({ key: "platform" }).select(
+        "minWithdrawal dailyWithdrawalLimit monthlyWithdrawalLimit platformFee withdrawalRequiresVerification unverifiedDailyWithdrawLimitMinor",
+      ),
+      User.findById(_req.user.userId).select("telegramVerifiedAt withdrawalCoolingUntil"),
+    ]);
+    const coolingUntil = user?.withdrawalCoolingUntil;
     res.json({
       minWithdrawal: settings?.minWithdrawal ?? 200,
       dailyLimit: settings?.dailyWithdrawalLimit ?? 0,
       monthlyLimit: settings?.monthlyWithdrawalLimit ?? 0,
       platformFeePercent: settings?.platformFee ?? 5,
+      requiresVerification: Boolean(settings?.withdrawalRequiresVerification),
+      isVerified: Boolean(user?.telegramVerifiedAt),
+      unverifiedDailyLimitMinor: settings?.unverifiedDailyWithdrawLimitMinor ?? 0,
+      withdrawalCoolingUntil: coolingUntil && coolingUntil > new Date()
+        ? coolingUntil
+        : null,
     });
   } catch (error) {
     console.error("Withdrawal policy load error:", error);
@@ -310,7 +352,6 @@ router.post("/deposits", validateBody(financialSchemas.deposit), async (req, res
       reference,
       paymentEvidence,
       investmentProductId,
-      collectionAgentId,
       reservationId,
     } = req.body;
     const numericAmount = Number(amount);
@@ -341,12 +382,12 @@ router.post("/deposits", validateBody(financialSchemas.deposit), async (req, res
         message: "Enter a valid amount, payment method, and payment reference.",
       });
     }
-    if (collectionAgentId && !reservationId) {
+    if (!reservationId) {
       return res.status(400).json({
-        message: "Reserve an available collection agent before submitting payment evidence.",
+        message: "Agent collection is required. Reserve an available agent before submitting payment evidence.",
       });
     }
-    if (reservationId && !mongoose.isValidObjectId(reservationId)) {
+    if (!mongoose.isValidObjectId(reservationId)) {
       return res.status(400).json({ message: "Invalid payment reservation." });
     }
     if (reference.trim().length > 120) {
@@ -412,78 +453,64 @@ router.post("/deposits", validateBody(financialSchemas.deposit), async (req, res
       originalReference,
       normalizedReference,
     };
-    let deposit;
-    if (reservationId) {
-      deposit = await withMongoTransaction(async (session) => {
-        const reservation = await PaymentReservation.findOneAndUpdate(
-          {
-            _id: reservationId,
-            userId: req.user.userId,
-            status: "Reserved",
-            expiresAt: { $gt: new Date() },
-            amountMinor,
-            "collectionAccount.method": paymentMethod,
-          },
-          { $set: { status: "PaymentSubmitted" } },
-          { new: true, session },
-        );
-        if (!reservation) {
-          const error = new Error("Payment reservation expired or no longer matches this payment. Reserve an agent again.");
-          error.statusCode = 409;
-          throw error;
-        }
-        const agent = await User.findOne({
-          _id: reservation.agentId,
-          role: "support_agent",
-          isActive: true,
-          "agentProfile.status": "active",
-          "collectionAccount.status": "Approved",
-        }).select("_id").session(session);
-        if (!agent) {
-          const error = new Error("This collection agent is no longer available. Reserve another agent or use the official account.");
-          error.statusCode = 409;
-          throw error;
-        }
-        const [created] = await DepositRequest.create([{
-          ...depositFields,
-          collectionAgentId: reservation.agentId,
-          paymentReservationId: reservation._id,
-          collectionStatus: "Awaiting Collection",
-        }], { session });
-        await registerReceiptFingerprint({
-          hash: evidenceAsset.hash,
-          recordType: "customer_payment",
-          recordId: created._id,
+    const deposit = await withMongoTransaction(async (session) => {
+      const reservation = await PaymentReservation.findOneAndUpdate(
+        {
+          _id: reservationId,
+          userId: req.user.userId,
+          status: "Reserved",
+          expiresAt: { $gt: new Date() },
+          amountMinor,
+          "collectionAccount.method": paymentMethod,
+        },
+        { $set: { status: "PaymentSubmitted" } },
+        { new: true, session },
+      );
+      if (!reservation) {
+        const error = new Error("Payment reservation expired or no longer matches this payment. Reserve an agent again.");
+        error.statusCode = 409;
+        throw error;
+      }
+      const agent = await User.findOne({
+        _id: reservation.agentId,
+        role: "support_agent",
+        isActive: true,
+        "agentProfile.status": "active",
+        "collectionAccount.status": "Approved",
+      }).select("_id").session(session);
+      if (!agent) {
+        const error = new Error("This collection agent is no longer available. Reserve another agent and try again.");
+        error.statusCode = 409;
+        throw error;
+      }
+      const [created] = await DepositRequest.create([{
+        ...depositFields,
+        collectionAgentId: reservation.agentId,
+        paymentReservationId: reservation._id,
+        collectionStatus: "Awaiting Collection",
+      }], { session });
+      await registerReceiptFingerprint({
+        hash: evidenceAsset.hash,
+        recordType: "customer_payment",
+        recordId: created._id,
+        agentId: reservation.agentId,
+        session,
+      });
+      reservation.depositRequestId = created._id;
+      await reservation.save({ session });
+      await AuditLog.create([{
+        actorId: req.user.userId,
+        action: "agent_deposit_payment_submitted",
+        targetType: "DepositRequest",
+        targetId: created._id,
+        details: {
+          reservationId: reservation._id,
           agentId: reservation.agentId,
-          session,
-        });
-        reservation.depositRequestId = created._id;
-        await reservation.save({ session });
-        await AuditLog.create([{
-          actorId: req.user.userId,
-          action: "agent_deposit_payment_submitted",
-          targetType: "DepositRequest",
-          targetId: created._id,
-          details: {
-            reservationId: reservation._id,
-            agentId: reservation.agentId,
-            amountMinor,
-          },
-        }], { session });
-        return created;
-      });
-    } else {
-      deposit = await withMongoTransaction(async (session) => {
-        const [created] = await DepositRequest.create([depositFields], { session });
-        await registerReceiptFingerprint({
-          hash: evidenceAsset.hash,
-          recordType: "customer_payment",
-          recordId: created._id,
-          session,
-        });
-        return created;
-      });
-    }
+          amountMinor,
+        },
+      }], { session });
+      return created;
+    });
     evidenceCommitted = true;
     res.status(201).json({
       message: "Deposit submitted for admin approval.",
@@ -547,7 +574,7 @@ router.post("/me/payment-accounts", async (req, res) => {
       return res.status(400).json({ message: "Account owner name is too long." });
     }
 
-    const user = await User.findById(req.user.userId);
+    const user = await User.findById(req.user.userId).select("+telegramId");
     if (!user) return res.status(404).json({ message: "User not found." });
     if (
       user.paymentAccounts.some(
@@ -567,12 +594,22 @@ router.post("/me/payment-accounts", async (req, res) => {
       accountName: trimmedAccountName,
       status: "Pending",
     });
+    const settings = await SystemSetting.findOne({ key: "platform" })
+      .select("withdrawalCoolingHours");
+    const changedAt = new Date();
+    user.withdrawalCoolingUntil = getCoolingUntil(
+      changedAt,
+      settings?.withdrawalCoolingHours ?? 24,
+      user.withdrawalCoolingUntil,
+    );
     await user.save();
+    await recordPayoutAccountChange(user, "added");
     res.status(201).json({
       message: "Payment account submitted for admin approval.",
       paymentAccounts: user.paymentAccounts,
     });
   } catch (error) {
+    console.error("Payout account creation error:", error.name || "Error");
     res.status(500).json({ message: "Unable to save payment account." });
   }
 });
@@ -594,7 +631,7 @@ router.patch("/me/payment-accounts/:id", async (req, res) => {
       return res.status(400).json({ message: "Account owner name is too long." });
     }
 
-    const user = await User.findById(req.user.userId);
+    const user = await User.findById(req.user.userId).select("+telegramId");
     if (!user) return res.status(404).json({ message: "User not found." });
     const account = user.paymentAccounts.id(req.params.id);
     if (!account) return res.status(404).json({ message: "Payment account not found." });
@@ -616,26 +653,46 @@ router.patch("/me/payment-accounts/:id", async (req, res) => {
     account.reviewedBy = undefined;
     account.reviewedAt = undefined;
     account.rejectionReason = undefined;
+    const settings = await SystemSetting.findOne({ key: "platform" })
+      .select("withdrawalCoolingHours");
+    const changedAt = new Date();
+    user.withdrawalCoolingUntil = getCoolingUntil(
+      changedAt,
+      settings?.withdrawalCoolingHours ?? 24,
+      user.withdrawalCoolingUntil,
+    );
     await user.save();
+    await recordPayoutAccountChange(user, "updated");
     res.json({
       message: "Payment account updated and submitted for admin approval.",
       paymentAccounts: user.paymentAccounts,
     });
   } catch (error) {
+    console.error("Payout account update error:", error.name || "Error");
     res.status(500).json({ message: "Unable to update payment account." });
   }
 });
 
 router.delete("/me/payment-accounts/:id", async (req, res) => {
   try {
-    const user = await User.findById(req.user.userId);
+    const user = await User.findById(req.user.userId).select("+telegramId");
     if (!user) return res.status(404).json({ message: "User not found." });
     const account = user.paymentAccounts.id(req.params.id);
     if (!account) return res.status(404).json({ message: "Payment account not found." });
     account.deleteOne();
+    const settings = await SystemSetting.findOne({ key: "platform" })
+      .select("withdrawalCoolingHours");
+    const changedAt = new Date();
+    user.withdrawalCoolingUntil = getCoolingUntil(
+      changedAt,
+      settings?.withdrawalCoolingHours ?? 24,
+      user.withdrawalCoolingUntil,
+    );
     await user.save();
+    await recordPayoutAccountChange(user, "removed");
     res.json({ message: "Payment account removed.", paymentAccounts: user.paymentAccounts });
   } catch (error) {
+    console.error("Payout account removal error:", error.name || "Error");
     res.status(500).json({ message: "Unable to remove payment account." });
   }
 });
@@ -644,7 +701,7 @@ router.get("/referrals", async (req, res) => {
   try {
     const [referrals, rewards] = await Promise.all([
       Referral.find({ referrerId: req.user.userId })
-        .populate("referredUserId", "name isVerified")
+        .populate("referredUserId", "name telegramVerifiedAt")
         .sort({ createdAt: -1 }),
       LedgerEntry.find({ userId: req.user.userId, type: "referral_bonus" })
         .sort({ createdAt: -1 })

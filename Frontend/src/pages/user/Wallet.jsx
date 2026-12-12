@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import Navbar from "../../components/Navbar";
 import API from "../../services/api";
 import {
@@ -8,8 +9,6 @@ import {
   CheckCircle2,
   AlertCircle,
   Loader2,
-  Copy,
-  X,
 } from "lucide-react";
 
 export default function Wallet() {
@@ -23,40 +22,17 @@ export default function Wallet() {
   const [balance, setBalance] = useState(0);
   const [withdrawals, setWithdrawals] = useState([]);
   const [paymentAccounts, setPaymentAccounts] = useState([]);
-  const [rechargeAccounts, setRechargeAccounts] = useState([]);
-  const [isRechargeOpen, setIsRechargeOpen] = useState(false);
-  const [copiedRecharge, setCopiedRecharge] = useState("");
-  const [rechargeError, setRechargeError] = useState("");
-  const [depositAmount, setDepositAmount] = useState("");
-  const [depositMethod, setDepositMethod] = useState("telebirr");
-  const [depositReference, setDepositReference] = useState("");
-  const [depositEvidence, setDepositEvidence] = useState("");
-  const [depositLoading, setDepositLoading] = useState(false);
   const [withdrawalPolicy, setWithdrawalPolicy] = useState({
     minWithdrawal: 200,
     dailyLimit: 0,
     monthlyLimit: 0,
     platformFeePercent: 5,
+    withdrawalCoolingUntil: null,
   });
   const [isWithdrawConfirmOpen, setIsWithdrawConfirmOpen] = useState(false);
   const approvedPaymentAccounts = paymentAccounts.filter(
     (account) => account.status === "Approved",
   );
-
-  const loadRechargeAccounts = async () => {
-    try {
-      const { data } = await API.get("/users/recharge-accounts");
-      setRechargeAccounts(
-        Array.isArray(data) ? data : data.rechargeAccounts || [],
-      );
-      setRechargeError("");
-    } catch (err) {
-      setRechargeAccounts([]);
-      setRechargeError(
-        err.response?.data?.message || "Unable to load recharge accounts.",
-      );
-    }
-  };
 
   useEffect(() => {
     const loadWallet = async () => {
@@ -91,7 +67,6 @@ export default function Wallet() {
         } catch {
           setPaymentAccounts([]);
         }
-        await loadRechargeAccounts();
       } catch (err) {
         setErrorMsg(err.response?.data?.message || "Unable to load wallet.");
       }
@@ -157,30 +132,6 @@ export default function Wallet() {
     }
   };
 
-  const handleDepositSubmit = async (e) => {
-    e.preventDefault();
-    setRechargeError("");
-    setDepositLoading(true);
-    try {
-      await API.post("/users/deposits", {
-        amount: Number(depositAmount),
-        paymentMethod: depositMethod,
-        reference: depositReference,
-        paymentEvidence: depositEvidence,
-      });
-      setDepositAmount("");
-      setDepositReference("");
-      setDepositEvidence("");
-      setSuccessMsg("Deposit submitted for admin approval.");
-    } catch (err) {
-      setRechargeError(
-        err.response?.data?.message || "Unable to submit deposit.",
-      );
-    } finally {
-      setDepositLoading(false);
-    }
-  };
-
   return (
     <div className="min-h-screen bg-[#0B132B] text-slate-100">
       <Navbar />
@@ -198,16 +149,9 @@ export default function Wallet() {
           <div className="bg-emerald-500/10 border border-emerald-500/20 px-4 py-2 rounded-xl text-[#00A86B] font-bold text-base">
             Balance: {balance.toFixed(2)} ETB
           </div>
-          <button
-            type="button"
-            onClick={async () => {
-              setIsRechargeOpen(true);
-              await loadRechargeAccounts();
-            }}
-            className="rounded-xl bg-[#00A86B] px-4 py-2 font-bold text-white hover:bg-[#00915c]"
-          >
+          <Link to="/recharge" className="rounded-xl bg-[#00A86B] px-4 py-2 font-bold text-white hover:bg-[#00915c]">
             Recharge
-          </button>
+          </Link>
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
@@ -231,6 +175,12 @@ export default function Wallet() {
                 {errorMsg}
               </div>
             )}
+
+            {withdrawalPolicy.withdrawalCoolingUntil && (
+                <p className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-sm text-amber-200">
+                  Withdrawals are on hold until {new Date(withdrawalPolicy.withdrawalCoolingUntil).toLocaleString()}.
+                </p>
+              )}
 
             <form onSubmit={handleWithdraw} className="space-y-4">
               <div>
@@ -391,153 +341,6 @@ export default function Wallet() {
           </div>
         </div>
       </main>
-      {isRechargeOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
-          <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-slate-700 bg-[#1C2541] p-6 shadow-2xl">
-            <div className="mb-5 flex items-center justify-between">
-              <div>
-                <h2 className="text-xl font-bold text-white">Recharge Account</h2>
-                <p className="mt-1 text-sm text-slate-400">
-                  Send money to one of these accounts.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setIsRechargeOpen(false)}
-                className="rounded-lg p-2 text-slate-400 hover:bg-slate-800 hover:text-white"
-                aria-label="Close recharge dialog"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-            <div className="space-y-3">
-              {rechargeError && (
-                <p className="rounded-xl bg-red-500/10 p-4 text-sm text-red-300">
-                  {rechargeError}
-                </p>
-              )}
-              {rechargeAccounts.map((account) => (
-                <div
-                  key={account._id || `${account.method}-${account.accountNumber}`}
-                  className="rounded-xl border border-slate-700/60 bg-[#0B132B] p-4"
-                >
-                  <div className="mb-3 flex items-center gap-3">
-                    <div className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-emerald-500/20 bg-emerald-500/10">
-                      {account.logo ? (
-                        <img
-                          src={account.logo}
-                          alt={`${account.method} logo`}
-                          className="h-full w-full object-contain"
-                        />
-                      ) : (
-                        <span className="text-xs font-bold text-[#00A86B]">
-                          {account.method === "telebirr" ? "TB" : "CBE"}
-                        </span>
-                      )}
-                    </div>
-                    <p className="font-semibold text-[#00A86B]">
-                      {account.method === "telebirr" ? "Telebirr" : "CBE"}
-                    </p>
-                  </div>
-                  <p className="mt-2 break-all font-mono text-lg text-white">
-                    {account.accountNumber}
-                  </p>
-                  {account.accountName && (
-                    <p className="mt-1 text-sm text-slate-400">
-                      Account name: {account.accountName}
-                    </p>
-                  )}
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await navigator.clipboard.writeText(account.accountNumber);
-                      setCopiedRecharge(
-                        account._id || `${account.method}-${account.accountNumber}`,
-                      );
-                      window.setTimeout(() => setCopiedRecharge(""), 2000);
-                    }}
-                    className="mt-3 inline-flex items-center rounded-lg border border-slate-700 px-3 py-2 text-xs font-semibold text-slate-300 hover:bg-slate-800"
-                  >
-                    <Copy className="mr-1 h-3.5 w-3.5" />
-                    {copiedRecharge ===
-                    (account._id || `${account.method}-${account.accountNumber}`)
-                      ? "Copied"
-                      : "Copy account"}
-                  </button>
-                </div>
-              ))}
-              {!rechargeAccounts.length && (
-                <p className="rounded-xl bg-amber-500/10 p-4 text-sm text-amber-300">
-                  No recharge account has been configured .
-                </p>
-              )}
-              <form
-                onSubmit={handleDepositSubmit}
-                className="space-y-3 rounded-xl border border-slate-700/60 bg-[#0B132B] p-4"
-              >
-                <h3 className="font-semibold text-white">Submit Deposit</h3>
-                <p className="text-xs text-slate-400">
-                  Send the payment first, then submit its amount and reference.
-                </p>
-                <input
-                  required
-                  type="number"
-                  min="0.01"
-                  step="0.01"
-                  value={depositAmount}
-                  onChange={(e) => setDepositAmount(e.target.value)}
-                  placeholder="Amount (ETB)"
-                  className="w-full rounded-xl border border-slate-700/60 bg-[#1C2541] px-4 py-3 text-white placeholder-slate-500 focus:outline-none focus:border-[#00A86B]"
-                />
-                <select
-                  value={depositMethod}
-                  onChange={(e) => setDepositMethod(e.target.value)}
-                  className="w-full rounded-xl border border-slate-700/60 bg-[#1C2541] px-4 py-3 text-white focus:outline-none focus:border-[#00A86B]"
-                >
-                  <option value="telebirr">Telebirr</option>
-                  <option value="bank">CBE</option>
-                </select>
-                <input
-                  required
-                  value={depositReference}
-                  onChange={(e) => setDepositReference(e.target.value)}
-                  placeholder="Payment reference / transaction ID"
-                  className="w-full rounded-xl border border-slate-700/60 bg-[#1C2541] px-4 py-3 text-white placeholder-slate-500 focus:outline-none focus:border-[#00A86B]"
-                />
-                <label className="block text-sm text-slate-300">
-                  Payment receipt (image or PDF, up to 1 MB)
-                  <input
-                    required
-                    type="file"
-                    accept="image/jpeg,image/png,image/webp,application/pdf"
-                    className="mt-2 block w-full text-sm text-slate-400 file:mr-3 file:rounded-lg file:border-0 file:bg-emerald-500/10 file:px-3 file:py-2 file:text-emerald-300"
-                    onChange={(event) => {
-                      const file = event.target.files?.[0];
-                      if (!file) return;
-                      if (file.size > 1024 * 1024) {
-                        setRechargeError("The payment receipt must be 1 MB or smaller.");
-                        event.target.value = "";
-                        return;
-                      }
-                      const reader = new FileReader();
-                      reader.onload = () => setDepositEvidence(reader.result);
-                      reader.onerror = () => setRechargeError("Unable to read the selected receipt.");
-                      reader.readAsDataURL(file);
-                    }}
-                  />
-                </label>
-                <button
-                  type="submit"
-                  disabled={depositLoading || !depositEvidence}
-                  className="w-full rounded-xl bg-[#00A86B] px-4 py-3 font-bold text-white hover:bg-[#00915c] disabled:opacity-60"
-                >
-                  {depositLoading ? "Submitting..." : "Submit Deposit"}
-                </button>
-              </form>
-            </div>
-          </div>
-        </div>
-      )}
       {isWithdrawConfirmOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
           <div className="w-full max-w-md rounded-2xl border border-slate-700 bg-[#1C2541] p-6 shadow-2xl">

@@ -1,201 +1,152 @@
-import { useState } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { useCallback, useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import API from "../../services/api";
-import { ShieldCheck, Loader2, ArrowRight } from "lucide-react";
-
-const normalizePhone = (value) => {
-  let digits = value.replace(/\D/g, "");
-  if (digits.startsWith("251")) digits = digits.slice(3);
-  if (digits.startsWith("0")) digits = digits.slice(1);
-  return /^\d{9}$/.test(digits) ? `+251${digits}` : null;
-};
+import Navbar from "../../components/Navbar";
+import { ExternalLink, Loader2, RefreshCw, ShieldCheck, Unlink } from "lucide-react";
 
 export default function Verify() {
-  const [searchParams] = useSearchParams();
-  const [otp, setOtp] = useState("");
-  const [phone, setPhone] = useState(() => {
-    const queryPhone = searchParams.get("phone");
-    return queryPhone ? queryPhone.replace(/\D/g, "").replace(/^251/, "").replace(/^0/, "") : "";
-  });
-  const [isSending, setIsSending] = useState(false);
-  const [isVerifying, setIsVerifying] = useState(false);
+  const [status, setStatus] = useState(null);
+  const [linkUrl, setLinkUrl] = useState("");
+  const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const [success, setSuccess] = useState("");
-  const [codeSent, setCodeSent] = useState(false);
-  const [verified, setVerified] = useState(false);
-  const [developmentCode, setDevelopmentCode] = useState("");
+  const [message, setMessage] = useState("");
 
-  const handleSendCode = async (e) => {
-    e.preventDefault();
-    setError("");
-    setSuccess("");
-    const normalizedPhone = normalizePhone(phone);
-    if (!normalizedPhone) {
-      setError("Enter a valid 9-digit Ethiopian phone number.");
-      return;
+  const refreshStatus = useCallback(async () => {
+    try {
+      const { data } = await API.get("/support/telegram/status");
+      setStatus(data);
+      setError("");
+    } catch (requestError) {
+      setError(requestError.response?.data?.message || "Unable to load Telegram verification status.");
     }
+  }, []);
 
-    setIsSending(true);
+  useEffect(() => {
+    refreshStatus();
+  }, [refreshStatus]);
+
+  const createLink = async () => {
+    setLoading(true);
+    setError("");
+    setMessage("");
     try {
       await API.get("/auth/csrf");
-      const { data } = await API.post("/auth/send-verification", {
-        phone: normalizedPhone,
-      });
-      setPhone(normalizedPhone.slice(4));
-      setDevelopmentCode(data.developmentCode || "");
-      setCodeSent(true);
-      setSuccess(data.message);
-    } catch (err) {
-      setError(err.response?.data?.message || "Unable to send a verification code.");
+      const { data } = await API.post("/support/telegram/verification-link");
+      setLinkUrl(data.linkUrl);
+      setMessage("Open the link, press Start in Telegram, then share your own phone contact with the bot.");
+    } catch (requestError) {
+      setError(requestError.response?.data?.message || "Unable to create a Telegram verification link.");
     } finally {
-      setIsSending(false);
+      setLoading(false);
     }
   };
 
-  const handleVerify = async (e) => {
-    e.preventDefault();
+  const unlinkTelegram = async () => {
+    setLoading(true);
     setError("");
-    setSuccess("");
-    if (otp.length !== 6) {
-      setError("Enter the 6-digit verification code.");
-      return;
-    }
-    const normalizedPhone = normalizePhone(phone);
-    if (!normalizedPhone) {
-      setError("Enter a valid 9-digit Ethiopian phone number.");
-      return;
-    }
-
-    setIsVerifying(true);
+    setMessage("");
     try {
       await API.get("/auth/csrf");
-      const { data } = await API.post("/auth/verify-phone", {
-        code: otp,
-        phone: normalizedPhone,
-      });
-      setVerified(true);
-      setDevelopmentCode("");
-      setSuccess(data.message || "Phone number verified successfully.");
-    } catch (err) {
-      setError(err.response?.data?.message || "Verification failed.");
+      const { data } = await API.post("/support/telegram/unlink");
+      setLinkUrl("");
+      setMessage(data.message);
+      await refreshStatus();
+    } catch (requestError) {
+      setError(requestError.response?.data?.message || "Unable to disconnect Telegram.");
     } finally {
-      setIsVerifying(false);
+      setLoading(false);
     }
   };
+
+  const telegram = status?.telegram;
 
   return (
-    <div className="min-h-screen bg-[#0B132B] text-slate-100 flex items-center justify-center px-4">
-      <div className="max-w-md w-full bg-[#1C2541] rounded-2xl p-8 border border-slate-700/50 shadow-2xl space-y-6">
-        <div className="text-center space-y-2">
-          <div className="w-12 h-12 bg-emerald-500/10 rounded-2xl border border-emerald-500/20 flex items-center justify-center mx-auto text-[#00A86B]">
-            <ShieldCheck className="w-6 h-6" />
+    <div className="min-h-screen bg-[#0B132B] text-slate-100">
+      <Navbar />
+      <main className="mx-auto max-w-3xl px-4 py-10 sm:px-6">
+        <section className="space-y-6 rounded-2xl border border-slate-700/50 bg-[#1C2541] p-6 shadow-2xl md:p-8">
+          <div className="text-center">
+            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl border border-emerald-500/20 bg-emerald-500/10 text-[#00A86B]">
+              <ShieldCheck className="h-6 w-6" />
+            </div>
+            <h1 className="mt-4 text-2xl font-bold text-white">Verify with Telegram (optional)</h1>
+            <p className="mt-2 text-sm text-slate-400">
+              Verification can provide higher withdrawal limits when required by platform settings and enables password recovery through Telegram. If you skip it, withdrawals remain available unless administrators require verification.
+            </p>
           </div>
-          <h1 className="text-2xl font-bold text-white">Phone Verification</h1>
-          <p className="text-slate-400 text-sm">
-            Verify the phone number associated with your account.
-          </p>
-        </div>
 
-        {error && (
-          <div className="bg-red-500/10 border border-red-500/50 text-red-400 p-3 rounded-xl text-sm text-center">
-            {error}
-          </div>
-        )}
+          {error && <p role="alert" className="rounded-xl border border-red-500/50 bg-red-500/10 p-3 text-center text-sm text-red-300">{error}</p>}
+          {message && <p className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-center text-sm text-emerald-200">{message}</p>}
 
-        {success && (
-          <div className="bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 p-3 rounded-xl text-sm text-center">
-            {success}
-            {developmentCode && (
-              <p className="mt-2 break-all font-mono">
-                Local development code: {developmentCode}
+          {telegram?.connected ? (
+            <div className="rounded-xl border border-slate-700 bg-[#0B132B] p-4 text-sm">
+              <p className="font-semibold text-white">
+                Telegram {telegram.verified ? "verified" : "connected but not verified"}
+                {telegram.username ? ` as @${telegram.username}` : ""}
               </p>
-            )}
-          </div>
-        )}
-        {codeSent && !developmentCode && !verified && (
-          <p className="text-sm text-amber-300/90">
-            No SMS delivery provider is configured. Outside local testing, request the verification code from your platform administrator.
-          </p>
-        )}
+              <p className="mt-1 text-slate-400">
+                {telegram.verified
+                  ? `Verified ${new Date(telegram.verifiedAt).toLocaleString()}`
+                  : "A support link alone does not verify your account. Complete the contact-sharing step below."}
+              </p>
+            </div>
+          ) : (
+            <p className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-sm text-amber-200">
+              No Telegram account is linked yet. The bot will only accept a phone contact shared from your own Telegram account that matches your registered phone.
+            </p>
+          )}
 
-        {verified ? (
-          <Link
-            to="/"
-            className="w-full bg-[#00A86B] hover:bg-[#00915c] text-white font-bold py-3.5 rounded-xl transition flex items-center justify-center"
-          >
-            Continue <ArrowRight className="w-4 h-4 ml-2" />
-          </Link>
-        ) : (
-          <>
-            <form onSubmit={handleSendCode} className="space-y-4">
-              <div>
-                <label className="block text-sm font-medium text-slate-300 mb-2" htmlFor="phone">
-                  Phone Number
-                </label>
-                <div className="flex bg-[#0B132B] border border-slate-700/60 rounded-xl overflow-hidden focus-within:border-[#00A86B]">
-                  <span className="bg-[#1C2541] text-slate-400 px-3.5 py-3 text-sm font-medium border-r border-slate-700/60 flex items-center">
-                    +251
-                  </span>
-                  <input
-                    id="phone"
-                    type="tel"
-                    required
-                    maxLength={12}
-                    value={phone}
-                    onChange={(event) => {
-                      setPhone(event.target.value.replace(/\D/g, "").replace(/^251/, "").replace(/^0/, ""));
-                      setCodeSent(false);
-                      setOtp("");
-                      setDevelopmentCode("");
-                      setSuccess("");
-                    }}
-                    placeholder="911234567"
-                    className="w-full bg-transparent py-3 px-4 text-white placeholder-slate-600 focus:outline-none"
-                  />
-                </div>
-              </div>
+          {status && !status.configured && (
+            <p className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-sm text-amber-200">
+              Telegram verification is temporarily unavailable. Ask an administrator to configure the Telegram bot and webhook.
+            </p>
+          )}
+
+          <div className="flex flex-wrap justify-center gap-3">
+            <button
+              type="button"
+              onClick={createLink}
+              disabled={loading || !status?.configured}
+              className="rounded-xl bg-[#00A86B] px-5 py-3 text-sm font-bold text-white disabled:opacity-50"
+            >
+              {loading ? <Loader2 className="h-5 w-5 animate-spin" /> : telegram?.connected ? "Verify or relink Telegram" : "Start Telegram verification"}
+            </button>
+            {telegram?.connected && (
               <button
-                type="submit"
-                disabled={isSending}
-                className="w-full bg-slate-700 hover:bg-slate-600 text-white font-semibold py-3 rounded-xl transition flex items-center justify-center disabled:opacity-60"
+                type="button"
+                onClick={unlinkTelegram}
+                disabled={loading}
+                className="inline-flex items-center gap-2 rounded-xl border border-slate-600 px-4 py-3 text-sm font-semibold text-slate-200 disabled:opacity-50"
               >
-                {isSending ? <Loader2 className="animate-spin h-5 w-5" /> : codeSent ? "Resend code" : "Send verification code"}
+                <Unlink className="h-4 w-4" /> Disconnect
               </button>
-            </form>
-
-            {codeSent && (
-              <form onSubmit={handleVerify} className="space-y-4">
-                <div>
-                  <label className="block text-sm font-medium text-slate-300 mb-2" htmlFor="verification-code">
-                    Verification Code
-                  </label>
-                  <input
-                    id="verification-code"
-                    type="text"
-                    inputMode="numeric"
-                    autoComplete="one-time-code"
-                    maxLength={6}
-                    value={otp}
-                    onChange={(event) => setOtp(event.target.value.replace(/\D/g, ""))}
-                    placeholder="123456"
-                    className="w-full bg-[#0B132B] border border-slate-700/60 rounded-xl py-3 px-4 text-center text-2xl tracking-widest text-white placeholder-slate-600 focus:outline-none focus:border-[#00A86B]"
-                  />
-                </div>
-                <button
-                  type="submit"
-                  disabled={isVerifying || otp.length !== 6}
-                  className="w-full bg-[#00A86B] hover:bg-[#00915c] text-white font-bold py-3.5 rounded-xl transition flex items-center justify-center shadow-lg shadow-[#00A86B]/25 disabled:opacity-60"
-                >
-                  {isVerifying ? <Loader2 className="animate-spin h-5 w-5" /> : <>Verify Code <ArrowRight className="w-4 h-4 ml-2" /></>}
-                </button>
-              </form>
             )}
-          </>
-        )}
-        <p className="text-center text-slate-400 text-sm">
-          <Link to="/login" className="text-[#00A86B] hover:underline">Back to sign in</Link>
-        </p>
-      </div>
+            <button
+              type="button"
+              onClick={refreshStatus}
+              disabled={loading}
+              className="inline-flex items-center gap-2 rounded-xl border border-slate-600 px-4 py-3 text-sm font-semibold text-slate-200 disabled:opacity-50"
+            >
+              <RefreshCw className="h-4 w-4" /> Refresh status
+            </button>
+          </div>
+
+          {linkUrl && (
+            <a
+              href={linkUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="mx-auto inline-flex items-center gap-2 rounded-lg bg-sky-500/10 px-4 py-3 text-sm font-bold text-sky-200 underline"
+            >
+              Open Telegram bot <ExternalLink className="h-4 w-4" />
+            </a>
+          )}
+
+          <p className="text-center text-sm text-slate-400">
+            Need to recover your password? <Link to="/reset-password" className="text-[#00A86B] hover:underline">Telegram or admin recovery</Link>
+          </p>
+        </section>
+      </main>
     </div>
   );
 }

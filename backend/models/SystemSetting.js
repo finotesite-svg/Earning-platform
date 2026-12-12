@@ -6,6 +6,10 @@ const systemSettingSchema = new mongoose.Schema({
   minWithdrawal: { type: Number, default: 200 },
   dailyWithdrawalLimit: { type: Number, default: 0, min: 0 },
   monthlyWithdrawalLimit: { type: Number, default: 0, min: 0 },
+  withdrawalRequiresVerification: { type: Boolean, default: false },
+  unverifiedDailyWithdrawLimitMinor: { type: Number, min: 0, default: 0 },
+  withdrawalCoolingHours: { type: Number, min: 0, max: 8760, default: 24 },
+  telegramLinkExpiryMinutes: { type: Number, min: 1, max: 60, default: 10 },
   dailyBonus: { type: Number, default: 50 },
   platformFee: { type: Number, default: 5 },
   taskPlanDayTimezone: { type: String, trim: true, default: 'Africa/Addis_Ababa', maxlength: 64 },
@@ -17,6 +21,16 @@ const systemSettingSchema = new mongoose.Schema({
   agentFeeType: { type: String, enum: ['fixed', 'percent'], default: 'fixed' },
   agentFeeValueMinor: { type: Number, min: 0, default: 0 },
   agentFeeRateBasisPoints: { type: Number, min: 0, max: 10000, default: 0 },
+  supportFirstReplyMinutes: { type: Number, min: 1, max: 10080, default: 60 },
+  supportResolveHours: { type: Number, min: 1, max: 8760, default: 24 },
+  supportTicketCategories: [{
+    name: { type: String, required: true, trim: true, maxlength: 80 },
+    isActive: { type: Boolean, default: true },
+  }],
+  supportCannedReplies: [{
+    title: { type: String, required: true, trim: true, maxlength: 120 },
+    message: { type: String, required: true, trim: true, maxlength: 4000 },
+  }],
   agentTrustLimits: {
     new: {
       maxUnsettledAmountMinor: { type: Number, min: 1 },

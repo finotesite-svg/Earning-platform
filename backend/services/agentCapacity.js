@@ -12,8 +12,8 @@ function toMinorUnits(value) {
   return Number.isSafeInteger(minorUnits) ? minorUnits : null;
 }
 
-async function findEligibleAgents(amountMinor, session, now) {
-  const agents = await User.find({
+async function findEligibleAgents(amountMinor, session, now, paymentMethod) {
+  const filter = {
     role: "support_agent",
     isActive: true,
     "collectionAccount.status": "Approved",
@@ -22,7 +22,9 @@ async function findEligibleAgents(amountMinor, session, now) {
     "agentProfile.status": "active",
     "agentProfile.maxUnsettledAmountMinor": { $gte: amountMinor },
     "agentProfile.settleWithinHours": { $gt: 0 },
-  })
+  };
+  if (paymentMethod) filter["collectionAccount.method"] = paymentMethod;
+  const agents = await User.find(filter)
     .select("name collectionAccount agentProfile")
     .session(session)
     .lean();
@@ -65,17 +67,26 @@ function publicAgentOption({ agent, roomMinor }) {
   };
 }
 
-async function listAgentPaymentOptions(amountMinor, requestedPage = 1, requestedLimit = 20) {
+async function listAgentPaymentOptions(
+  amountMinor,
+  requestedPage = 1,
+  requestedLimit = 20,
+  paymentMethod,
+) {
   const settings = await SystemSetting.findOne({ key: "platform" })
     .select("agentAssignmentMode")
     .lean();
   const mode = settings?.agentAssignmentMode || "user_picks";
   const limit = Math.max(1, Math.min(50, Math.trunc(requestedLimit) || 20));
-  if (!Number.isSafeInteger(amountMinor) || amountMinor <= 0) {
+  if (
+    !Number.isSafeInteger(amountMinor) ||
+    amountMinor <= 0 ||
+    !["telebirr", "bank"].includes(paymentMethod)
+  ) {
     return { mode, agents: [], page: 1, limit, total: 0, totalPages: 0 };
   }
 
-  const eligible = await findEligibleAgents(amountMinor, null, new Date());
+  const eligible = await findEligibleAgents(amountMinor, null, new Date(), paymentMethod);
   const totalPages = Math.ceil(eligible.length / limit);
   const page = totalPages
     ? Math.max(1, Math.min(totalPages, Math.trunc(requestedPage) || 1))
@@ -92,9 +103,19 @@ async function listAgentPaymentOptions(amountMinor, requestedPage = 1, requested
   };
 }
 
-async function reserveAgentPayment({ userId, amountMinor, requestedAgentId }) {
+async function reserveAgentPayment({
+  userId,
+  amountMinor,
+  requestedAgentId,
+  paymentMethod,
+}) {
   if (!Number.isSafeInteger(amountMinor) || amountMinor <= 0) {
     const error = new Error("Enter a valid payment amount.");
+    error.statusCode = 400;
+    throw error;
+  }
+  if (!["telebirr", "bank"].includes(paymentMethod)) {
+    const error = new Error("Choose a valid payment method.");
     error.statusCode = 400;
     throw error;
   }
@@ -108,37 +129,50 @@ async function reserveAgentPayment({ userId, amountMinor, requestedAgentId }) {
     const mode = settings?.agentAssignmentMode || "user_picks";
     const durationMinutes = settings?.reservationDurationMinutes || 30;
 
-    const existing = await PaymentReservation.findOne({
+    const expiredReservations = await PaymentReservation.find({
       userId,
       status: "Reserved",
+      expiresAt: { $lte: now },
     }).session(session);
-    if (existing) {
-      if (existing.expiresAt > now) {
-        const error = new Error("Cancel your current payment reservation before starting another.");
-        error.statusCode = 409;
-        throw error;
-      }
-      const expired = await PaymentReservation.updateOne(
-        { _id: existing._id, status: "Reserved", expiresAt: { $lte: now } },
-        { $set: { status: "Expired", releasedAt: now, releaseReason: "expired" } },
+    for (const expiredReservation of expiredReservations) {
+      const expired = await PaymentReservation.findOneAndUpdate(
+        {
+          _id: expiredReservation._id,
+          status: "Reserved",
+          expiresAt: { $lte: now },
+        },
+        {
+          $set: {
+            status: "Expired",
+            releasedAt: now,
+            releaseReason: "expired",
+          },
+        },
+        { new: true, session },
+      );
+      if (!expired) continue;
+
+      const released = await User.updateOne(
+        {
+          _id: expired.agentId,
+          "agentProfile.pendingAmountMinor": { $gte: expired.amountMinor },
+        },
+        { $inc: { "agentProfile.pendingAmountMinor": -expired.amountMinor } },
         { session },
       );
-      if (expired.modifiedCount === 1) {
-        const released = await User.updateOne(
-          {
-            _id: existing.agentId,
-            "agentProfile.pendingAmountMinor": { $gte: existing.amountMinor },
-          },
-          { $inc: { "agentProfile.pendingAmountMinor": -existing.amountMinor } },
-          { session },
-        );
-        if (released.modifiedCount !== 1) {
-          throw new Error("Agent reservation counter mismatch; reconciliation is required.");
-        }
+      if (released.modifiedCount !== 1) {
+        throw new Error("Agent reservation counter mismatch; reconciliation is required.");
       }
+      await AuditLog.create([{
+        actorId: userId,
+        action: "agent_payment_reservation_expired",
+        targetType: "PaymentReservation",
+        targetId: expired._id,
+        details: { agentId: expired.agentId, amountMinor: expired.amountMinor },
+      }], { session });
     }
 
-    const eligible = await findEligibleAgents(amountMinor, session, now);
+    const eligible = await findEligibleAgents(amountMinor, session, now, paymentMethod);
     if (mode === "user_picks" && !requestedAgentId) {
       const error = new Error("Choose an available collection agent.");
       error.statusCode = 400;
@@ -162,6 +196,7 @@ async function reserveAgentPayment({ userId, amountMinor, requestedAgentId }) {
           role: "support_agent",
           isActive: true,
           "collectionAccount.status": "Approved",
+          "collectionAccount.method": paymentMethod,
           "agentProfile.status": "active",
           $expr: {
             $lte: [
@@ -206,7 +241,7 @@ async function reserveAgentPayment({ userId, amountMinor, requestedAgentId }) {
       };
     }
 
-    const error = new Error("No collection agent currently has enough room. Use the official account or try later.");
+    const error = new Error("No collection agent currently has enough room. Try again later.");
     error.statusCode = 409;
     throw error;
   });

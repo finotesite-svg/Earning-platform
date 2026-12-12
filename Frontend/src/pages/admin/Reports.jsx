@@ -20,7 +20,11 @@ function totalFor(items, id) {
   return Number(items.find((item) => item._id === id)?.total || 0);
 }
 
-export default function Reports() {
+export default function Reports({
+  embedded = false,
+  investmentOnly = false,
+  excludeInvestmentCycles = false,
+} = {}) {
   const [report, setReport] = useState(null);
   const [deposits, setDeposits] = useState([]);
   const [productPerformance, setProductPerformance] = useState({
@@ -38,6 +42,15 @@ export default function Reports() {
   const [error, setError] = useState("");
 
   useEffect(() => {
+    if (investmentOnly) {
+      API.get("/admin/reports/product-performance")
+        .then(({ data }) => setProductPerformance(data))
+        .catch((err) =>
+          setError(err.response?.data?.message || "Unable to load investment cycle performance."),
+        );
+      return;
+    }
+
     const now = new Date();
     const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
     const start = monthStart.toISOString();
@@ -49,7 +62,13 @@ export default function Reports() {
     ])
       .then(([reportResponse, depositsResponse, rewardResponse]) => {
         setReport(reportResponse.data);
-        setDeposits(depositsResponse.data);
+        setDeposits(
+          Array.isArray(depositsResponse.data?.deposits)
+            ? depositsResponse.data.deposits
+            : Array.isArray(depositsResponse.data)
+              ? depositsResponse.data
+              : [],
+        );
         setDailyRewardReport(rewardResponse.data);
       })
       .catch((err) =>
@@ -60,12 +79,13 @@ export default function Reports() {
       .catch((err) =>
         setError(err.response?.data?.message || "Unable to load product performance."),
       );
-  }, []);
+  }, [investmentOnly]);
 
   const ledgerTotals = report?.ledgerTotals || [];
   const withdrawalTotals = report?.withdrawalTotals || [];
   const referralTotals = report?.referralTotals || {};
   const kpis = report?.kpis || {};
+  const showInvestmentCycles = investmentOnly || !excludeInvestmentCycles;
 
   const updateDeposit = async (id, status) => {
     const verificationNote = window.prompt(
@@ -108,9 +128,10 @@ export default function Reports() {
   };
 
   return (
-    <div className="min-h-screen bg-[#0B132B] text-slate-100">
-      <Navbar />
-      <main className="mx-auto max-w-7xl space-y-8 px-4 py-8 sm:px-6">
+    <div className={embedded ? "text-slate-100" : "min-h-screen bg-[#0B132B] text-slate-100"}>
+      {!embedded && <Navbar />}
+      <main className={embedded ? "space-y-8" : "mx-auto max-w-7xl space-y-8 px-4 py-8 sm:px-6"}>
+        {!embedded && (
         <header className="rounded-2xl border border-slate-700/50 bg-[#1C2541] p-6">
           <h1 className="flex items-center text-2xl font-bold text-white">
             <BarChart3 className="mr-2 h-6 w-6 text-[#00A86B]" />
@@ -121,6 +142,7 @@ export default function Reports() {
             administrative actions.
           </p>
         </header>
+        )}
 
         {error && (
           <p className="rounded-xl border border-red-500/50 bg-red-500/10 p-4 text-sm text-red-400" role="alert">
@@ -128,6 +150,7 @@ export default function Reports() {
           </p>
         )}
 
+        {!investmentOnly && (
         <section className="grid grid-cols-1 gap-5 md:grid-cols-4">
           <div className="rounded-2xl border border-slate-700/50 bg-[#1C2541] p-6">
             <Users className="h-5 w-5 text-purple-400" />
@@ -161,7 +184,9 @@ export default function Reports() {
             </p>
           </div>
         </section>
+        )}
 
+        {!investmentOnly && (
         <section>
           <h2 className="mb-4 text-lg font-bold text-white">
             Deposit and withdrawal KPIs
@@ -207,21 +232,27 @@ export default function Reports() {
             })}
           </div>
         </section>
+        )}
 
         <section className="space-y-4">
           <div>
-            <h2 className="text-lg font-bold text-white">Product performance</h2>
+            <h2 className="text-lg font-bold text-white">
+              {investmentOnly ? "Investment cycle performance" : "Product performance"}
+            </h2>
             <p className="mt-1 text-sm text-slate-400">
-              Verified store orders and recorded cycle activity are reported separately. Cycle credits reflect configured ledger activity, not independently verified profits.
+              {investmentOnly
+                ? "Cycle purchases, active plans, and credits recorded in the ledger. These totals do not independently verify profits."
+                : "Verified store orders and recorded cycle activity are reported separately. Cycle credits reflect configured ledger activity, not independently verified profits."}
             </p>
           </div>
-          <div className="grid gap-5 lg:grid-cols-2">
+          <div className={`grid gap-5 ${investmentOnly || excludeInvestmentCycles ? "" : "lg:grid-cols-2"}`}>
+            {!investmentOnly && (
             <div className="overflow-hidden rounded-2xl border border-slate-700/50 bg-[#1C2541]">
               <h3 className="border-b border-slate-700/60 p-5 font-semibold text-white">Physical store products</h3>
               <div className="overflow-x-auto">
                 <table className="w-full min-w-[560px] text-left text-sm">
                   <thead className="bg-[#0B132B] text-xs uppercase text-slate-500">
-                    <tr><th className="p-3">Product</th><th className="p-3 text-right">Orders</th><th className="p-3 text-right">Units</th><th className="p-3 text-right">Verified sales</th></tr>
+                    <tr><th className="p-3">Product</th><th className="p-3 text-right">Orders</th><th className="p-3 text-right">Units sold</th><th className="p-3 text-right">Verified sales (ETB)</th></tr>
                   </thead>
                   <tbody className="divide-y divide-slate-700/50">
                     {productPerformance.storeProducts.map((item) => (
@@ -237,12 +268,14 @@ export default function Reports() {
                 {!productPerformance.storeProducts.length && <p className="p-5 text-sm text-slate-500">No verified store sales recorded.</p>}
               </div>
             </div>
+            )}
+            {showInvestmentCycles && (
             <div className="overflow-hidden rounded-2xl border border-slate-700/50 bg-[#1C2541]">
               <h3 className="border-b border-slate-700/60 p-5 font-semibold text-white">Investment cycles</h3>
               <div className="overflow-x-auto">
                 <table className="w-full min-w-[560px] text-left text-sm">
                   <thead className="bg-[#0B132B] text-xs uppercase text-slate-500">
-                    <tr><th className="p-3">Cycle product</th><th className="p-3 text-right">Purchases</th><th className="p-3 text-right">Purchase amount</th><th className="p-3 text-right">Credits recorded</th></tr>
+                    <tr><th className="p-3">Plan</th><th className="p-3 text-right">Purchases</th><th className="p-3 text-right">Amount purchased (ETB)</th><th className="p-3 text-right">Credits paid (ETB)</th></tr>
                   </thead>
                   <tbody className="divide-y divide-slate-700/50">
                     {productPerformance.investmentCycles.map((item) => (
@@ -258,9 +291,12 @@ export default function Reports() {
                 {!productPerformance.investmentCycles.length && <p className="p-5 text-sm text-slate-500">No investment cycle purchases recorded.</p>}
               </div>
             </div>
+            )}
           </div>
         </section>
 
+        {!investmentOnly && (
+        <>
         <section className="rounded-2xl border border-slate-700/50 bg-[#1C2541] p-6">
           <h2 className="mb-4 text-lg font-bold text-white">
             Pending deposits ({deposits.filter((item) => item.status === "Pending").length})
@@ -372,10 +408,10 @@ export default function Reports() {
             <table className="w-full min-w-[560px] text-left text-sm">
               <thead className="text-xs uppercase text-slate-500">
                 <tr>
-                  <th className="py-2">Member</th>
+                  <th className="py-2">Customer</th>
                   <th className="py-2 text-right">Claims</th>
-                  <th className="py-2 text-right">Total rewards</th>
-                  <th className="py-2 text-right">Last claim</th>
+                  <th className="py-2 text-right">Rewards paid (ETB)</th>
+                  <th className="py-2 text-right">Most recent claim</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-700/50">
@@ -410,6 +446,8 @@ export default function Reports() {
             )}
           </div>
         </section>
+        </>
+        )}
       </main>
     </div>
   );

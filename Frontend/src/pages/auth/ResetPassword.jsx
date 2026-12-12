@@ -18,7 +18,6 @@ export default function ResetPassword() {
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [success, setSuccess] = useState("");
-  const [developmentToken, setDevelopmentToken] = useState("");
   const [resetComplete, setResetComplete] = useState(false);
 
   const handleRequestOtp = async (e) => {
@@ -37,8 +36,7 @@ export default function ResetPassword() {
         phone: normalizedPhone,
       });
       setPhone(normalizedPhone.slice(4));
-      setDevelopmentToken(data.developmentToken || "");
-      setCode(data.developmentToken || "");
+      setCode("");
       setSuccess(data.message || "If the account exists, reset instructions were sent.");
       setResetComplete(false);
       setStep(2);
@@ -57,12 +55,12 @@ export default function ResetPassword() {
     const normalizedPhone = normalizePhone(phone);
     if (
       !normalizedPhone ||
-      !code.trim() ||
-      newPassword.length < 12 ||
+      !/^\d{6}$/.test(code.trim()) ||
+      newPassword.length < 6 ||
       !/[a-z]/i.test(newPassword) ||
       !/\d/.test(newPassword)
     ) {
-      setError("Enter a valid reset token and a password of at least 12 characters with a letter and number.");
+      setError("Enter a valid reset token and a password of at least 6 characters with a letter and number.");
       return;
     }
     setLoading(true);
@@ -93,8 +91,8 @@ export default function ResetPassword() {
           <h1 className="text-2xl font-bold text-white">Reset Password</h1>
           <p className="text-slate-400 text-sm">
             {step === 1
-              ? "Enter your phone number to request password reset instructions."
-              : "Enter the reset token from your instructions and choose a new password."}
+              ? "If your account has verified Telegram, a one-time reset code will be sent to that Telegram chat."
+              : "Enter the 6-digit code from Telegram or the one-time code provided by an administrator."}
           </p>
         </div>
 
@@ -109,24 +107,20 @@ export default function ResetPassword() {
             <CheckCircle2 className="w-4 h-4 mr-2" />
             <span>
               {success}
-              {developmentToken && (
-                <span className="mt-2 block break-all font-mono">
-                  Local development token: {developmentToken}
-                </span>
-              )}
             </span>
           </div>
         )}
-        {step === 2 && !developmentToken && !resetComplete && (
+        {step === 1 && (
           <p className="text-sm text-amber-300/90">
-            No SMS or email delivery provider is configured. Outside local testing, request a reset token from your platform administrator.
+            Users without verified Telegram cannot request a self-service reset. Contact an administrator for a one-time recovery code.
           </p>
         )}
 
         {step === 1 ? (
-          <form onSubmit={handleRequestOtp} className="space-y-4">
+          <>
+            <form onSubmit={handleRequestOtp} className="space-y-4">
             <p className="text-xs text-slate-400">
-              Use at least 12 characters, including at least one letter and one number.
+              Use at least 6 characters, including at least one letter and one number.
             </p>
             <div>
               <label className="block text-sm font-medium text-slate-300 mb-2">
@@ -156,24 +150,59 @@ export default function ResetPassword() {
               {loading ? (
                 <Loader2 className="animate-spin h-5 w-5" />
               ) : (
-                <>Request reset token <ArrowRight className="w-4 h-4 ml-2" /></>
+                <>Request reset code <ArrowRight className="w-4 h-4 ml-2" /></>
               )}
             </button>
-          </form>
+            </form>
+            <button
+              type="button"
+              onClick={() => {
+                setStep(2);
+                setSuccess("Enter the one-time recovery code provided by an administrator.");
+                setError("");
+              }}
+              className="w-full text-sm font-semibold text-[#00A86B] hover:underline"
+            >
+              I already have an admin recovery code
+            </button>
+          </>
         ) : resetComplete ? null : (
           <form onSubmit={handleResetPassword} className="space-y-4">
             <div>
+              <label htmlFor="reset-phone" className="block text-sm font-medium text-slate-300 mb-2">
+                Registered Phone Number
+              </label>
+              <div className="flex overflow-hidden rounded-xl border border-slate-700/60 bg-[#0B132B] focus-within:border-[#00A86B]">
+                <span className="flex items-center border-r border-slate-700/60 bg-[#1C2541] px-3.5 py-3 text-sm font-medium text-slate-400">
+                  +251
+                </span>
+                <input
+                  id="reset-phone"
+                  type="tel"
+                  inputMode="numeric"
+                  required
+                  maxLength={12}
+                  value={phone}
+                  onChange={(event) => setPhone(event.target.value.replace(/\D/g, "").replace(/^251/, "").replace(/^0/, ""))}
+                  placeholder="911234567"
+                  className="w-full bg-transparent px-4 py-3 text-white placeholder-slate-600 focus:outline-none"
+                />
+              </div>
+            </div>
+            <div>
               <label htmlFor="reset-token" className="block text-sm font-medium text-slate-300 mb-2">
-                Reset Token
+                6-digit Reset Code
               </label>
               <input
                 id="reset-token"
                 type="text"
                 required
                 autoComplete="one-time-code"
+                inputMode="numeric"
+                maxLength={6}
                 value={code}
-                onChange={(e) => setCode(e.target.value)}
-                placeholder="Paste your reset token"
+                onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))}
+                placeholder="123456"
                 className="w-full bg-[#0B132B] border border-slate-700/60 rounded-xl py-3 px-4 text-white placeholder-slate-600 focus:outline-none focus:border-[#00A86B]"
               />
             </div>
@@ -185,7 +214,7 @@ export default function ResetPassword() {
                 id="new-password"
                 type="password"
                 required
-                minLength={8}
+                minLength={6}
                 autoComplete="new-password"
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
@@ -196,7 +225,7 @@ export default function ResetPassword() {
 
             <button
               type="submit"
-              disabled={loading || !code.trim() || newPassword.length < 6}
+              disabled={loading || !/^\d{6}$/.test(code.trim()) || newPassword.length < 6}
               className="w-full bg-[#00A86B] hover:bg-[#00915c] text-white font-bold py-3.5 rounded-xl transition flex items-center justify-center shadow-lg shadow-[#00A86B]/25 cursor-pointer"
             >
               {loading ? (
@@ -210,14 +239,13 @@ export default function ResetPassword() {
               onClick={() => {
                 setStep(1);
                 setCode("");
-                setDevelopmentToken("");
                 setSuccess("");
                 setError("");
                 setResetComplete(false);
               }}
               className="w-full text-sm text-slate-400 hover:text-white"
             >
-              Use a different phone number
+              Use a different registered phone
             </button>
           </form>
         )}

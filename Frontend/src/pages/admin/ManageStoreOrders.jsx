@@ -23,7 +23,7 @@ const getDateRange = (days) => {
   return { from: dateInputValue(start), to: dateInputValue(end) };
 };
 
-export default function ManageStoreOrders() {
+export default function ManageStoreOrders({ embedded = false } = {}) {
   const [orders, setOrders] = useState([]);
   const [status, setStatus] = useState("All");
   const [paymentMethod, setPaymentMethod] = useState("All");
@@ -94,10 +94,12 @@ export default function ManageStoreOrders() {
 
   return (
     <>
-      <Navbar />
-      <main className="min-h-screen space-y-6 bg-[#f2f8f4] px-4 py-8 text-slate-900 md:ml-64 md:px-8">
+      {!embedded && <Navbar />}
+      <main className={embedded
+        ? "space-y-6 rounded-2xl bg-[#f2f8f4] p-4 text-slate-900 md:p-6"
+        : "min-h-screen space-y-6 bg-[#f2f8f4] px-4 py-8 text-slate-900 md:px-8"}>
         <header>
-          <p className="text-xs font-bold uppercase tracking-widest text-emerald-800">Admin / Marketplace</p>
+          {/* <p className="text-xs font-bold uppercase tracking-widest text-emerald-800">Admin / Marketplace</p> */}
           <h1 className="mt-2 flex items-center gap-2 text-3xl font-extrabold"><ClipboardList className="h-7 w-7" /> Store Orders</h1>
           <p className="mt-2 text-sm text-slate-600">Review wallet-paid orders and record each fulfillment status change. Legacy manual-payment orders remain available for review.</p>
         </header>
@@ -152,7 +154,7 @@ export default function ManageStoreOrders() {
             <div className="overflow-x-auto">
               <table className="w-full min-w-[760px] text-left text-sm">
                 <thead className="border-b border-slate-100 text-xs uppercase text-slate-500">
-                  <tr><th className="px-3 py-3">Order</th><th className="px-3 py-3">Customer</th><th className="px-3 py-3">Total</th><th className="px-3 py-3">Payment</th><th className="px-3 py-3">Status</th><th className="px-3 py-3">Placed</th><th className="px-3 py-3" /></tr>
+                  <tr><th className="px-3 py-3">Order ID</th><th className="px-3 py-3">Customer</th><th className="px-3 py-3">Order total</th><th className="px-3 py-3">Payment method / status</th><th className="px-3 py-3">Order status</th><th className="px-3 py-3">Order date</th><th className="px-3 py-3">Actions</th></tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {orders.map((order) => (

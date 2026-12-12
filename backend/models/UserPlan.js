@@ -1,7 +1,7 @@
 const mongoose = require('mongoose');
 
 const userPlanSchema = new mongoose.Schema({
-  userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
+  userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
   productId: { type: mongoose.Schema.Types.ObjectId, ref: 'Product', required: true },
   productName: { type: String, required: true, trim: true },
   productImage: { type: String, default: '' },
@@ -34,8 +34,12 @@ userPlanSchema.index(
   },
 );
 userPlanSchema.index(
-  { userId: 1 },
-  { unique: true, partialFilterExpression: { status: 'Active' } },
+  { userId: 1, status: 1 },
+  {
+    name: 'one_active_plan_per_user',
+    unique: true,
+    partialFilterExpression: { status: 'Active' },
+  },
 );
 
 module.exports = mongoose.model('UserPlan', userPlanSchema);

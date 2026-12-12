@@ -9,7 +9,7 @@ import {
   X,
 } from "lucide-react";
 
-export default function Withdrawals() {
+export default function Withdrawals({ embedded = false } = {}) {
   const [requests, setRequests] = useState([]);
   const [financeOperators, setFinanceOperators] = useState([]);
   const [operatorSelections, setOperatorSelections] = useState({});
@@ -111,8 +111,10 @@ export default function Withdrawals() {
 
   return (
     <>
-      <Navbar />
-      <main className="min-h-screen space-y-8 bg-[#0B132B] p-6 text-slate-100 md:p-8">
+      {!embedded && <Navbar />}
+      <main className={embedded
+        ? "space-y-6 rounded-2xl bg-[#0B132B] p-4 text-slate-100 md:p-6"
+        : "min-h-screen space-y-8 bg-[#0B132B] p-6 text-slate-100 md:p-8"}>
       {/* Header Banner */}
       <div className="bg-[#1C2541] rounded-2xl p-6 border border-slate-700/50 flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
         <div>
@@ -144,14 +146,14 @@ export default function Withdrawals() {
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-700/60 text-slate-400 text-xs uppercase tracking-wider">
-                  <th className="py-3 px-4 font-semibold">User</th>
-                  <th className="py-3 px-4 font-semibold">Amount</th>
-                  <th className="py-3 px-4 font-semibold">Fee / Deduction</th>
-                  <th className="py-3 px-4 font-semibold">Method & Account</th>
-                  <th className="py-3 px-4 font-semibold">Account Owner</th>
-                  <th className="py-3 px-4 font-semibold">Status</th>
-                  <th className="py-3 px-4 font-semibold">Risk</th>
-                  <th className="py-3 px-4 font-semibold">Date</th>
+                  <th className="py-3 px-4 font-semibold">Customer</th>
+                  <th className="py-3 px-4 font-semibold">Payout amount</th>
+                  <th className="py-3 px-4 font-semibold">Fee and total deducted</th>
+                  <th className="py-3 px-4 font-semibold">Payment method and destination</th>
+                  <th className="py-3 px-4 font-semibold">Account owner</th>
+                  <th className="py-3 px-4 font-semibold">Payout status</th>
+                  <th className="py-3 px-4 font-semibold">Risk flags</th>
+                  <th className="py-3 px-4 font-semibold">Request date</th>
                   <th className="py-3 px-4 font-semibold text-right">
                     Actions
                   </th>

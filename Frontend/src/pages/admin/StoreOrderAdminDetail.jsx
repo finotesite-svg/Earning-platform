@@ -78,7 +78,7 @@ export default function StoreOrderAdminDetail() {
   return (
     <>
       <Navbar />
-      <main className="min-h-screen bg-[#f2f8f4] px-4 py-8 text-slate-900 md:ml-64 md:px-8">
+      <main className="min-h-screen bg-[#f2f8f4] px-4 py-8 text-slate-900 md:px-8">
         <div className="mx-auto max-w-6xl">
           <Link to="/admin/store-orders" className="inline-flex items-center gap-2 text-sm font-semibold text-emerald-900"><ArrowLeft className="h-4 w-4" /> Store Orders</Link>
           <div className="mt-4 flex flex-wrap items-start justify-between gap-4">

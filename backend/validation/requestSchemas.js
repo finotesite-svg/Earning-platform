@@ -15,16 +15,26 @@ const authSchemas = {
     referralCode: z.string().trim().max(32).optional(),
   }),
   login: z.object({ phone, password }),
-  sendVerification: z.object({ phone }),
-  verifyPhone: z.object({
-    phone,
-    code: z.string().regex(/^\d{6}$/),
-  }),
   forgotPassword: z.object({ phone }),
   resetPassword: z.object({
     phone,
-    token: z.string().min(1).max(128),
+    token: z.string().regex(/^\d{6}$/),
     newPassword: password,
+  }),
+};
+
+const adminUserSchemas = {
+  create: z.object({
+    name: z.string().trim().min(2).max(120),
+    phone,
+    password,
+  }),
+  update: z.object({
+    name: z.string().trim().min(2).max(120).optional(),
+    phone: phone.optional(),
+  }).refine((value) => Object.keys(value).length > 0),
+  hardDelete: z.object({
+    reason: z.string().trim().min(10).max(500),
   }),
 };
 
@@ -35,11 +45,11 @@ const financialSchemas = {
     reference: z.string().trim().min(1).max(120),
     paymentEvidence: z.string().min(1).max(1400000),
     investmentProductId: z.string().max(64).nullable().optional(),
-    collectionAgentId: z.string().max(64).nullable().optional(),
     reservationId: z.string().max(64).nullable().optional(),
   }),
   agentPaymentReservation: z.object({
     amountMinor: z.number().int().positive(),
+    paymentMethod: z.enum(["telebirr", "bank"]),
     agentId: z.string().max(64).optional(),
   }),
   withdrawal: z.object({
@@ -92,4 +102,4 @@ const financialSchemas = {
   }),
 };
 
-module.exports = { authSchemas, financialSchemas };
+module.exports = { authSchemas, adminUserSchemas, financialSchemas };

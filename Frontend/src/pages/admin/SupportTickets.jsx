@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import Navbar from "../../components/Navbar";
 import API from "../../services/api";
-import { LifeBuoy, Send } from "lucide-react";
+import { ExternalLink, LifeBuoy, Send } from "lucide-react";
 
 const statusActions = [
   ["open", "Reopen"],
@@ -64,11 +64,11 @@ export default function SupportTickets() {
   return (
     <>
       <Navbar />
-      <main className="min-h-screen space-y-5 bg-[#f2f8f4] px-4 py-8 text-slate-900 md:ml-64 md:px-8">
+      <main className="min-h-screen space-y-5 bg-[#f2f8f4] px-4 py-8 text-slate-900 md:px-8">
         <header>
           <p className="text-xs font-bold uppercase tracking-widest text-emerald-800">Admin / Customer care</p>
           <h1 className="mt-2 flex items-center gap-2 text-3xl font-extrabold"><LifeBuoy className="h-7 w-7" /> Support tickets</h1>
-          <p className="mt-2 text-sm text-slate-600">Review product complaints linked to store orders, reply to customers, and update ticket status.</p>
+          <p className="mt-2 text-sm text-slate-600">Review customer requests, open linked Telegram usernames for manual contact, and track ticket status. Telegram messages are not synced to tickets.</p>
         </header>
         {(error || notice) && <p role={error ? "alert" : "status"} className={`rounded-xl p-4 text-sm ${error ? "bg-rose-50 text-rose-800" : "bg-emerald-50 text-emerald-900"}`}>{error || notice}</p>}
         {loading ? <p className="rounded-2xl bg-white p-5 text-slate-500">Loading support tickets…</p> : (
@@ -81,6 +81,18 @@ export default function SupportTickets() {
                     <p className="text-xs text-slate-500">
                       {ticket.userId?.name || "Customer"} · {ticket.userId?.phone || "No phone"} · {new Date(ticket.createdAt).toLocaleString()}
                     </p>
+                    {ticket.userId?.telegramUsername ? (
+                      <a
+                        href={`https://t.me/${encodeURIComponent(ticket.userId.telegramUsername.replace(/^@/, ""))}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="mt-1 inline-flex items-center gap-1 text-xs font-semibold text-sky-800 underline"
+                      >
+                        Open customer on Telegram (@{ticket.userId.telegramUsername.replace(/^@/, "")}) <ExternalLink className="h-3 w-3" />
+                      </a>
+                    ) : (
+                      <p className="mt-1 text-xs text-slate-500">Customer has not linked a Telegram username.</p>
+                    )}
                     {ticket.orderId && (
                       <p className="mt-1 text-xs font-semibold text-amber-800">
                         Related order: {ticket.orderId.orderId}
@@ -102,8 +114,8 @@ export default function SupportTickets() {
                   ))}
                 </div>
                 <div className="flex flex-col gap-2 sm:flex-row">
-                  <textarea maxLength={4000} rows={2} value={replies[ticket._id] || ""} onChange={(event) => setReplies((current) => ({ ...current, [ticket._id]: event.target.value }))} placeholder="Write a reply to the customer…" className="min-w-0 flex-1 rounded-lg border border-slate-200 px-3 py-2 text-sm" />
-                  <button type="button" disabled={savingId === ticket._id || !(replies[ticket._id] || "").trim()} onClick={() => sendReply(ticket)} className="inline-flex items-center justify-center gap-2 rounded-lg bg-emerald-800 px-4 py-2 font-bold text-white disabled:opacity-50"><Send className="h-4 w-4" /> Send reply</button>
+                  <textarea maxLength={4000} rows={2} value={replies[ticket._id] || ""} onChange={(event) => setReplies((current) => ({ ...current, [ticket._id]: event.target.value }))} placeholder="Write an in-app reply…" className="min-w-0 flex-1 rounded-lg border border-slate-200 px-3 py-2 text-sm" />
+                  <button type="button" disabled={savingId === ticket._id || !(replies[ticket._id] || "").trim()} onClick={() => sendReply(ticket)} className="inline-flex items-center justify-center gap-2 rounded-lg bg-emerald-800 px-4 py-2 font-bold text-white disabled:opacity-50"><Send className="h-4 w-4" /> Send in-app reply</button>
                 </div>
               </article>
             ))}
